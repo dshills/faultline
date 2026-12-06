@@ -202,7 +202,7 @@ The generated package directory defaults to `internal/faultlinetwin` and is set 
 | `--timeout <dur>` | 60s | Wall-clock budget; exploration stops early and reports `budget_exhausted`. |
 | `--mode random\|swarm\|exhaustive` | `swarm` | Exploration strategy (§8.3). |
 | `--max-states <n>` | 1000000 | State cap for exhaustive mode. |
-| `--faults <list>` | from IR `faults` | Override enabled fault kinds, e.g. `crash,partial_write,drop`. `none` disables all. |
+| `--faults <list>` | from IR `faults` | Override enabled fault kinds, chosen from `crash, partial_write, global_crash, drop, duplicate, reorder`, e.g. `crash,partial_write,drop`. `none` disables all. `restart` is not selectable: a down instance can always restart (§6.10). |
 | `--fault-rate <p>` | 0.05 | Probability that a step is a fault event when at least one fault is enabled (§8.4). |
 | `--stop-after <n>` | 1 | Stop after this many distinct violation names. Names are an invariant's name, `Deadlock`, `ModelError.<kind>`, or `<action>.fail` / `<actor>.on_restart.fail`. If several invariants fail in the same state, each is a separate violation sharing one trace and each counts. `0` means collect all. |
 | `--no-shrink` | false | Report counterexamples without shrinking. |
@@ -220,9 +220,10 @@ Exit codes are stable across versions.
 | 4 | Model error: IR validation failed, codegen failed, or the Go build failed. |
 | 5 | Freeze state error: `conform` with no lock, stale lock (§11.3), or `freeze` refused (§11.1). |
 | 6 | Internal error (bug in Faultline). The message includes "internal error" and the version. |
-| 7 | External tool failure: `conform --go-test` where `go test` failed to build, or failed for a reason other than a conformance divergence or adapter error. |
+| 7 | External tool failure: `conform --go-test` where `go test` failed to build, or failed for a reason other than a conformance result. |
+| 8 | I/O error: a file Faultline must persist (`twin.yaml`, lock, corpus trace, `--out` report, `coverage.json`) could not be written. The path and OS error are printed. Failure to write a cache file is only a warning. |
 
-Usage errors (2) are detected before any other work starts, so they never coexist with another code. Otherwise, if several conditions apply, the lowest non-zero code is used.
+Usage errors (2) are detected before any other work starts, so they never coexist with another code. Otherwise every applicable condition is collected and the lowest non-zero code is used; e.g., a violation found (1) whose corpus trace could not be written (8) exits 1 and still prints the I/O error. Conformance results other than `pass` (`divergence`, `adapter_error`, `twin_failure`, §12.4) are all exit 1.
 
 ---
 
@@ -231,6 +232,8 @@ Usage errors (2) are detected before any other work starts, so they never coexis
 ### 6.1 Format
 
 `twin.yaml` is YAML 1.2. Faultline also accepts JSON with the same structure. Unknown keys are validation errors. Field order in output is fixed (the order listed below) so regenerated files diff cleanly.
+
+**IR hash.** `ir_sha256` is the sha256 of the canonical JSON (§6.3.3) of the loaded IR after every default is made explicit (e.g., `atomic: true`, omitted `init` replaced by the zero value). Declaration-ordered lists (actions, params, fields, enum members, invariants) stay in declaration order; only mapping keys are sorted. Comments, whitespace, and YAML formatting therefore do not affect the hash.
 
 ### 6.2 Top-Level Structure
 
@@ -420,7 +423,7 @@ The language is a **restricted subset of Go syntax**, parsed with `go/parser` an
 
 - Literals: integers, `true`, `false`, enum members, `none`, `{}` (empty set/map/seq; rewritten to the builtin call `empty()` before parsing, and typed from its context — a `{}` whose type cannot be inferred from the assignment target or comparison operand is a V-TYPE-3 error), record literals `Order{status: paid, amount: 1}`.
 - Identifiers: variables in scope, params, constants, `self`, `sender`, the receive binding.
-- Operators: `+ - * / %` (ints), `== != < <= > >=`, `&& || !`, `in` (written as builtin `has`).
+- Operators: `+ - * / %` (ints), `== != < <= > >=`, `&& || !`, `in` (written as builtin `has`). `==` and `!=` accept any two operands of the same type (structural equality). `< <= > >=` accept only ints; enums, refs, and collections are not ordered in expressions (their canonical order, §6.3.3, is internal). The result of integer arithmetic is an unbounded (int64) integer; a `let` local bound to such an expression has that type, and range is checked only when the value is stored (§6.3.2). A `let` local bound to an expression of a declared type keeps that type.
 - Indexing `m[k]`, field access `r.f`, instance access `x@inst` (written `at(x, inst)` in the Go-syntax encoding; the YAML form `x@inst` is rewritten before parsing).
 - Builtins: `len(x)`, `has(setOrMap, key)`, `head(seq)`, `tail(seq)`, `count(actor)`, `isnone(opt)`, `some(opt)`, `instances(actor)`.
 - Quantifiers: `all(v in D, expr)`, `any(v in D, expr)` where `D` is a type name, a set/map-keys value, a sequence, or `instances(actor)`. Rewritten before parsing into a call form.
@@ -554,6 +557,7 @@ Codegen emits only constructs derived from validated AST nodes. No IR string is 
 | V-WARN-4 | An invariant reads no variable that any action writes (it can never change truth value). |
 | V-WARN-5 | Spec or plan hash differs from `sources` (the twin may be stale relative to the documents). |
 | V-WARN-6 | Generated Go for the twin exceeds 600 lines (excluding `twinrt`). The target size is 150–300 lines. |
+| V-WARN-7 | A fault kind is disabled in `faults` without `refs` citing the spec guarantee that justifies disabling it (§6.10). |
 
 ---
 
@@ -615,7 +619,7 @@ For shrinking (§9), a trace ending in a `guard_error` event is valid if every p
 
 ### 8.8 Coverage Statistics
 
-Every run report includes, per action and per fault kind: how many times it was enabled and how many times it fired; and per invariant: how many states it was checked in. Actions that never fired across all runs are listed as `unreached` with a warning, because an unreachable action usually means a guard is wrong or the model is incomplete.
+Every run report includes, per action and per fault kind: how many times it was enabled (counted once per fully bound event present in the enabled set of each visited state) and how many times it fired; and per invariant: how many states it was checked in. Actions that never fired across all runs are listed as `unreached` with a warning, because an unreachable action usually means a guard is wrong or the model is incomplete.
 
 ### 8.9 Performance Requirements
 
@@ -663,13 +667,13 @@ Codegen writes `<package_dir>/twin_gen.go` (and `doc.go` on first generation onl
 
 ### 10.2 Harness Build
 
-`faultline compile` writes a throwaway module in `.faultline/build/` containing: a `main` package that calls `twinrt/explore` with the generated model; a copy of the generated twin package; and a vendored copy of `twinrt` embedded in the Faultline binary (via `embed`), wired with a `replace` directive. It runs `go build` with `GOFLAGS=-mod=mod`, `GOPROXY=off`, `GOWORK=off`. No network access is needed. Required observable behavior: `compile`, `run`, and `check` (when not extracting) succeed with all network interfaces disabled and an empty Go module cache.
+`faultline compile` writes a throwaway module in `.faultline/build/` containing: a `main` package that calls `twinrt/explore` with the generated model; a copy of the generated twin package; and a vendored copy of `twinrt` embedded in the Faultline binary (via `embed`), wired with a `replace` directive. It runs `go build` in a normalized environment: `GOFLAGS=-mod=mod`, `GOPROXY=off`, `GOWORK=off`, `GOTOOLCHAIN=local`, `CGO_ENABLED=0`, replacing (not merging) any inherited values of these variables; `GOCACHE`, `GOMODCACHE`, `HOME`, and `PATH` are inherited. No network access is needed. Required observable behavior: `compile`, `run`, and `check` (when not extracting) succeed with all network interfaces disabled and an empty Go module cache.
 
 The harness binary is cached in `.faultline/cache/bin/<key>` where `key` = sha256 of (generated source, Faultline version, `go version` output, GOOS, GOARCH). `faultline run` reuses a cached binary when the key matches.
 
 If no `go` toolchain ≥ 1.23 is found on `PATH` (or at `$FAULTLINE_GO`), commands that compile exit with code 4 and a message naming the required version.
 
-The harness communicates with the `faultline` CLI by writing a JSON report to stdout; the CLI renders it. The harness is not a supported user-facing interface.
+The harness communicates with the `faultline` CLI only through stdout, as newline-delimited JSON: zero or more `{"progress":…}` records followed by exactly one `{"report":…}` record. The CLI renders progress on stderr (unless `--quiet`) and renders the report. The harness is not a supported user-facing interface.
 
 ---
 
@@ -706,7 +710,7 @@ Preconditions (all required; otherwise exit 5 with the failing condition named):
 
 ### 11.2 Corpus
 
-Every counterexample found by `run` (shrunk form) is written to `.faultline/corpus/<id>.trace.json`, where `<id>` is the first 12 hex digits of the sha256 of the trace's canonical JSON (§6.3.3). Once the twin passes, these traces remain as regression cases: `faultline run` replays the corpus before random exploration (corpus replays are not indexed runs: they do not count toward `--runs`, `--stop-after`, or coverage, and are reported in a separate `corpus` section with one disposition per trace — `pass`, `fail`, or `obsolete`; a `fail` makes the result `fail` with exit 1 regardless of random exploration), and `conform` replays it against the implementation (§12.4). Corpus traces whose events are no longer valid in the current twin (e.g., an action was renamed) are reported as `obsolete` and skipped, not treated as errors.
+Every counterexample found by `run` (shrunk form) is written to `.faultline/corpus/<id>.trace.json`, where `<id>` is the first 12 hex digits of the sha256 of the trace's canonical JSON (§6.3.3). Once the twin passes, these traces remain as regression cases: `faultline run` replays the corpus before random exploration (corpus replays are not indexed runs: they do not count toward `--runs`, `--stop-after`, or coverage, and are reported in a separate `corpus` section with one disposition per trace — `pass`, `fail`, or `obsolete`; a `fail` makes the result `fail` with exit 1 regardless of random exploration), and `conform` replays it against the implementation (§12.4). Corpus traces whose events are no longer valid in the current twin (e.g., an action was renamed) are reported as `obsolete` and skipped, not treated as errors. `run` replays only counterexample traces; `divergence-*` traces depend on the implementation and are replayed only by `conform`.
 
 ### 11.3 Staleness
 
@@ -731,7 +735,7 @@ Every counterexample found by `run` (shrunk form) is written to `.faultline/corp
 type Model interface {
     Name() string
     Init() State
-    Enabled(s State, mask Mask) []Event          // canonical order
+    Enabled(s State, mask Mask) []Event          // canonical order; see guard-error convention below
     Apply(s State, e Event) (next []Outcome, err error) // v1: always exactly one outcome
     Invariants(s State) []Violation              // includes ModelError.* violations raised while evaluating invariants
     Terminal(s State) (bool, *ModelError)         // value of IR `terminal`; (false, nil) if absent
@@ -749,7 +753,13 @@ type Outcome struct {
 }
 ```
 
-`Apply`'s `error` return is reserved for misuse — an event that is malformed or not enabled in `s` — and never signals model errors or `fail`.
+**Guard-error convention.** If evaluating any candidate's guard at `s` fails (§8.7), `Enabled` returns a slice containing exactly one event, of type `guard_error`, naming the first failing candidate in canonical order, and no other events. Callers check for this before masking or selection; the mask is not applied to guard evaluation.
+
+**Full-state inspection.** Generated models also implement the optional interface `twinrt.Inspector { Inspect(s State) Observation }`, which returns every piece of state, not only the observable projection: globals, `<actor>#<i>.<var>` for all actor state, `<actor>#<i>.up`, `chan.<channel>.<sender>-><dest>` (the queue as a sequence), and `faults.<budget>` counters. `replay --full` and the "changed state" column (§15.1) use it.
+
+**Cancellation.** Generated models also implement the optional interface `twinrt.Abortable { SetAbort(flag *atomic.Bool) }`. Each `New()` call returns an independent model value, and each explorer or conformance worker uses its own instance, so the flag is per-worker state, never shared mutable model state and never part of `State`. While the flag is set, `Enabled` and `Apply` stop at their next poll point (at most every 1,024 bindings or loop iterations) and return an incomplete result that the caller must discard (§8.5); `Apply` then returns the error `twinrt.ErrAborted`.
+
+`Apply`'s `error` return is reserved for misuse — an event that is malformed or not enabled in `s` — and for `ErrAborted`; it never signals model errors or `fail`.
 
 Core `twinrt` types (fields shown are the binding public contract; implementations may add unexported fields):
 
@@ -856,13 +866,15 @@ type Options struct {
     Unsupported []twinrt.EventType // event types the adapter cannot perform
     CorpusDir   string           // "" means the default ".faultline/corpus" relative to the module root
     NoCorpus    bool             // true disables corpus replay
-    StepTimeout time.Duration    // default 5s
+    StepTimeout time.Duration    // default 5s; see "Timeouts" below
 }
 ```
 
+**Timeouts (Go adapter).** Every adapter call receives a context with a `StepTimeout` deadline. Cancellation is cooperative: adapters must return promptly when the context is done. If a call has not returned by the deadline, `Run` records `adapter_error`, stops the whole conformance session (no further adapter calls of any kind, including `Reset`), and returns without waiting for the stuck call; the goroutine running it is abandoned. For hard isolation of misbehaving implementations, use the subprocess adapter, whose process is killed (SIGKILL after a 1 s SIGTERM grace) on timeout.
+
 The twin's view of the event passed to `Apply` has `Choices` cleared: the implementation makes its own internal choices, and conformance accepts it if it matches any twin event that differs only in `Choices` (§12.4).
 
-Used from a normal Go test in the implementation's repository, e.g. `conformance.Run(t, orderservicetwin.New(), newAdapter(t), conformance.Options{Runs: 2000})`. `faultline conform --go-test <pattern>` runs `go test -json -run <pattern> ./...` in the project root. `conformance.Run` logs a machine-readable line beginning `FAULTLINE-RESULT ` followed by a JSON object (`{"result":"pass"|"divergence"|"adapter_error", "trace_file":...}`) for each call. Mapping: all tests pass → 0; any `FAULTLINE-RESULT` with `divergence` or `adapter_error` → 1; build failure, no test matched, or a failing test without such a line → 7.
+Used from a normal Go test in the implementation's repository, e.g. `conformance.Run(t, orderservicetwin.New(), newAdapter(t), conformance.Options{Runs: 2000})`. `faultline conform --go-test <pattern>` runs `go test -json -run <pattern> ./...` in the project root. `conformance.Run` logs a machine-readable line beginning `FAULTLINE-RESULT ` followed by a JSON object (`{"result":"pass"|"divergence"|"adapter_error"|"twin_failure", "trace_file":...}`) for each call. Mapping: all tests pass → 0; any `FAULTLINE-RESULT` with a result other than `pass` → 1; build failure, no test matched, or a failing test without such a line → 7.
 
 **Subprocess adapter (any language):** `faultline conform --cmd "<command>"` starts the command (split with POSIX shell-word rules, no shell invoked) and exchanges one JSON object per line over stdin (requests) and stdout (responses). Stderr is passed through to Faultline's stderr. Requests are sent one at a time; each response must carry the request's `id`.
 
@@ -885,9 +897,11 @@ Faults the adapter cannot reproduce are declared by the adapter (`Options.Unsupp
 For each conformance run (corpus traces first, then `--runs` random traces from `--seed`). A corpus trace containing any event the adapter does not support — always including `partial`, `guard_error`, and any kind listed in the adapter's `unsupported` capabilities — is skipped and listed in the report with disposition `unsupported` and the first unsupported event's index. Skipped traces do not affect the exit code. Random traces never contain unsupported events.
 
 1. `Reset` the implementation; set twin state to `Init()`.
-2. Compare `Observe()` results; mismatch is a divergence at step 0.
+2. Compare `Observe()` results; mismatch is a divergence at step 0. A step-0 divergence is reported with an empty trace and is not shrunk.
 3. For each event: the twin computes the set of possible outcomes; the adapter performs the event. Conformance holds at this step if the implementation's return value and observation equal those of **at least one** twin outcome. The twin continues from the matching outcome (if several match, from the first in canonical order).
 4. Events are generated from the twin's enabled set at the current state, so the implementation is only asked to perform steps the spec allows.
+5. If the twin itself reaches an invariant violation, model error, `fail`, or deadlock during a conformance run, the run stops with result `twin_failure`: the frozen twin is wrong, not the implementation. The trace is saved as a counterexample (`<id>.trace.json`) and the result is exit 1.
+6. When replaying a corpus trace, if the twin followed a different matching outcome than recorded and a later recorded event is no longer enabled, the trace is reported with disposition `diverged_path` and does not affect the exit code.
 
 A divergence is reported with: the trace up to and including the diverging step, the twin's expected observation(s) and return value(s), the implementation's actual ones, and a field-level diff. Divergent traces are shrunk using §9 (validity = enabled in the twin; reproduction = the last event produces a mismatch on the same observable path, where a return-value mismatch uses the path `$return`, and an up/down mismatch uses `<actor>#<index>.up`), written to `.faultline/corpus/divergence-<id>.trace.json`, and cause exit code 1.
 
@@ -1071,7 +1085,7 @@ Shrunk counterexamples must have length ≤ the expected length on every listed 
 ## 17. Security and Privacy
 
 - LLM output is untrusted. It becomes executable code only through the validated AST path (§7.1, §10.1). The validator fuzz test (§16.1) guards this boundary.
-- The harness runs as a local process with the user's privileges; generated code has no imports beyond `twinrt` and the standard library packages `twinrt` itself uses, and contains no I/O other than writing its report to stdout.
+- The harness runs as a local process with the user's privileges; generated code has no imports beyond `twinrt` and the standard library packages `twinrt` itself uses, and contains no I/O other than writing progress and report records to stdout (§10.2). The harness `main` reads its options from a file path argument written by the CLI.
 - Spec and plan contents are sent only to the configured LLM provider, only during extraction.
 - API keys are never logged, cached, or included in reports. `--verbose` output redacts them.
 - The subprocess conformance adapter command is run exactly as given by the user; Faultline does not construct shell commands from IR or spec content.
