@@ -231,7 +231,7 @@ Usage errors (2) are detected before any other work starts, so they never coexis
 
 ### 6.1 Format
 
-`twin.yaml` is YAML 1.2. Faultline also accepts JSON with the same structure. Unknown keys are validation errors. Field order in output is fixed (the order listed below) so regenerated files diff cleanly.
+`twin.yaml` is YAML 1.2. Faultline also accepts JSON with the same structure. Unknown keys are validation errors. To keep YAML and JSON forms equivalent, `twin.yaml` is restricted to the YAML 1.2 JSON schema: no anchors or aliases, no duplicate mapping keys, no explicit tags other than `!!str`, `!!int`, `!!bool`, `!!null`, `!!map`, `!!seq`; integers are written in plain decimal; booleans are `true`/`false`. Inputs outside this subset are validation errors. Field order in output is fixed (the order listed below) so regenerated files diff cleanly.
 
 **IR hash.** `ir_sha256` is the sha256 of the canonical JSON (§6.3.3) of the loaded IR after every default is made explicit (e.g., `atomic: true`, omitted `init` replaced by the zero value). Declaration-ordered lists (actions, params, fields, enum members, invariants) stay in declaration order; only mapping keys are sorted. Comments, whitespace, and YAML formatting therefore do not affect the hash.
 
@@ -489,6 +489,7 @@ faults:
     reorder: false               # meaningful only for fifo channels
     channels: [requests]         # which channels; omitted = all
     max_per_run: 4               # shared by drop, duplicate, reorder
+    refs: ["SPEC.md:80-88"]      # each fault group (crash_restart, partial_write, global_crash, messages) may carry refs
 ```
 
 | Fault | Effect |
@@ -503,7 +504,7 @@ faults:
 
 **Budgets.** Each `crash` and each `partial` event consumes one unit of `crash_restart.max_per_run` (shared across all instances in the run). Each `global_crash` event consumes one unit of `global_crash.max_per_run` and does not consume crash budget. `restart` events have no budget: a down instance — however it went down — can be restarted even after budgets are exhausted. Like an action event, a `restart` event is enabled only if executing its `on_restart` effect would not send to a destination at capacity (§6.7); otherwise it becomes enabled again once capacity frees. Message faults (`drop`, `duplicate`, `reorder`) each have a per-run budget `messages.max_per_run` (default 4) shared across the three kinds.
 
-The extractor sets defaults from the spec text: guarantees the spec states (e.g., "messages are delivered exactly once", "the store is transactional") disable the corresponding fault, and the IR records the spec reference in a `refs` field on that fault entry. Without such a statement, faults default to enabled. Users override in `twin.yaml` or with `--faults`.
+The extractor sets defaults from the spec text: guarantees the spec states (e.g., "messages are delivered exactly once", "the store is transactional") disable the corresponding fault, and the IR records the spec reference in the `refs` list of that fault group (`crash_restart`, `partial_write`, `global_crash`, or `messages`). One group's `refs` justify every kind disabled within that group; V-WARN-7 fires for a group that disables at least one kind and has empty `refs`. Without such a statement, faults default to enabled. Users override in `twin.yaml` or with `--faults`.
 
 ### 6.11 Source References
 
@@ -538,6 +539,7 @@ Codegen emits only constructs derived from validated AST nodes. No IR string is 
 | V-TYPE-6 | Actions with `returns` execute `return` exactly once on every path that does not end in `fail(...)`; actions without `returns` never execute `return`. |
 | V-TYPE-7 | Fault configuration references existing actors and channels. |
 | V-TYPE-8 | `observe` entries reference existing variables (§12.2). |
+| V-TYPE-9 | For each action, the binding-count bound — product of instance count, param domain sizes, receive-channel capacity × sender count (receive actions), and the sizes of all `choose` domains on any path — is ≤ 2^20 (1,048,576). This bounds the size of any enabled set (§8.1). |
 
 ### 7.3 Traceability (errors)
 
@@ -623,11 +625,11 @@ Every run report includes, per action and per fault kind: how many times it was 
 
 ### 8.9 Performance Requirements
 
-Measured on the reference machine (Apple M2, 8 performance-class cores or equivalent; Go 1.23) using the reference models in §16.2, `--workers 8`, a warm harness cache (except P2), reporting the median of 5 consecutive executions:
+Measured on the reference machine (Apple M2, 8 performance-class cores or equivalent; Go 1.23 or later, with the version recorded alongside results) using the reference models in §16.2, `--workers 8`, a warm harness cache (except P2), reporting the median of 5 consecutive executions:
 
 | ID | Requirement |
 |----|-------------|
-| P1 | `faultline run` with 100,000 runs × depth 50, swarm mode, all faults enabled, completes in ≤ 10 s for each reference model of ≤ 6 instances and ≤ 12 actions. |
+| P1 | `faultline run` with 100,000 runs × depth 50, swarm mode, all faults enabled, `--stop-after 0 --no-shrink` (so all 100,000 runs execute; shrinking is covered by P3), completes in ≤ 10 s for each reference model of ≤ 6 instances and ≤ 12 actions. |
 | P2 | Harness build for a cached-miss twin completes in ≤ 5 s; a cache hit adds ≤ 100 ms. |
 | P3 | Shrinking a counterexample of length ≤ 50 completes in ≤ 2 s. |
 | P4 | Exhaustive mode processes ≥ 500,000 states/s on a single worker for reference models. |
@@ -757,7 +759,7 @@ type Outcome struct {
 
 **Full-state inspection.** Generated models also implement the optional interface `twinrt.Inspector { Inspect(s State) Observation }`, which returns every piece of state, not only the observable projection: globals, `<actor>#<i>.<var>` for all actor state, `<actor>#<i>.up`, `chan.<channel>.<sender>-><dest>` (the queue as a sequence), and `faults.<budget>` counters. `replay --full` and the "changed state" column (§15.1) use it.
 
-**Cancellation.** Generated models also implement the optional interface `twinrt.Abortable { SetAbort(flag *atomic.Bool) }`. Each `New()` call returns an independent model value, and each explorer or conformance worker uses its own instance, so the flag is per-worker state, never shared mutable model state and never part of `State`. While the flag is set, `Enabled` and `Apply` stop at their next poll point (at most every 1,024 bindings or loop iterations) and return an incomplete result that the caller must discard (§8.5); `Apply` then returns the error `twinrt.ErrAborted`.
+**Cancellation.** Generated models also implement the optional interface `twinrt.Abortable { SetAbort(flag *twinrt.AbortFlag) }` (`AbortFlag` is a `twinrt` type wrapping an atomic boolean, with `Set`, `Clear`, and `IsSet`, so generated code needs no import besides `twinrt`). Each `New()` call returns an independent model value, and each explorer or conformance worker uses its own instance, so the flag is per-worker state, never shared mutable model state and never part of `State`. While the flag is set, `Enabled` and `Apply` stop at their next poll point (at most every 1,024 bindings or loop iterations) and return an incomplete result that the caller must discard (§8.5); `Apply` then returns the error `twinrt.ErrAborted`.
 
 `Apply`'s `error` return is reserved for misuse — an event that is malformed or not enabled in `s` — and for `ErrAborted`; it never signals model errors or `fail`.
 
@@ -894,7 +896,7 @@ Faults the adapter cannot reproduce are declared by the adapter (`Options.Unsupp
 
 ### 12.4 Procedure
 
-For each conformance run (corpus traces first, then `--runs` random traces from `--seed`). A corpus trace containing any event the adapter does not support — always including `partial`, `guard_error`, and any kind listed in the adapter's `unsupported` capabilities — is skipped and listed in the report with disposition `unsupported` and the first unsupported event's index. Skipped traces do not affect the exit code. Random traces never contain unsupported events.
+For each conformance run (corpus traces first, then `--runs` random traces from `--seed`). A corpus trace containing any event the adapter does not support — always including `partial`, `guard_error`, and any kind listed in the adapter's `unsupported` capabilities — is skipped and listed in the report with disposition `unsupported` and the first unsupported event's index. Skipped traces do not affect the exit code. Random traces never contain unsupported events. Deadlock (§8.6) is judged on the twin's **unfiltered** enabled set: if it is empty, the twin deadlocked and the run ends `twin_failure`. If it is non-empty but every event is unsupported by the adapter, the run ends early with disposition `capability_exhausted`: it counts as passing for the exit code, its steps count toward coverage like any other conformance step, and the report lists how many runs ended this way.
 
 1. `Reset` the implementation; set twin state to `Init()`.
 2. Compare `Observe()` results; mismatch is a divergence at step 0. A step-0 divergence is reported with an empty trace and is not shrunk.

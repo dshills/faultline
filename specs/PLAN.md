@@ -40,11 +40,13 @@ Phases 10 and 11 are independent of each other and may be done in either order a
 | ID | Decision | Rationale |
 |----|----------|-----------|
 | D1 | Single Go module `github.com/dshills/faultline`. `twinrt` is a package of it, versioned by a constant `twinrt.Version` (semver, starts `1.0.0`). | Spec §10.1 requires a versioned, dependency-free runtime; one module keeps development simple. |
-| D2 | YAML library: `go.yaml.in/yaml/v3` (maintained fork of `gopkg.in/yaml.v3`) with `KnownFields(true)` and node-level decoding for field order. | Strict unknown-key rejection (§6.1) and ordered output. |
+| D2 | YAML library: `go.yaml.in/yaml/v3` (maintained fork of `gopkg.in/yaml.v3`), used only to produce a `yaml.Node` tree. Faultline then applies its own scalar resolution, matching the YAML 1.2 JSON schema, before typed decoding (Phase 3): plain scalars resolve to integers only if they match `-?(0\|[1-9][0-9]*)` (so `0777`, `0o17`, `0x1F`, `1_000` are rejected as integers), to booleans only for `true`/`false`, to null only for `null`, and to strings otherwise (so `on`, `yes`, `no`, `off` are strings). Explicit tags other than `!!str !!int !!bool !!null !!map !!seq` are rejected; duplicate mapping keys are rejected; anchors/aliases are rejected. JSON input is decoded through the same node-level resolver so YAML and JSON forms of one IR load identically. | Library defaults include YAML 1.1 compatibility behaviors; owning resolution makes §6.1's YAML 1.2 requirement testable. |
 | D3 | xxh3-128 implemented inside `twinrt/internal/xxh3` (stdlib only), verified against test vectors checked into `twinrt/internal/xxh3/testdata/vectors.json` (generated once from the reference C implementation, script in `scripts/gen-xxh3-vectors/` with its own `go.mod` so its dependency never enters the main module). | `twinrt` must have no non-stdlib imports (§3.1). |
-| D4 | `twinrt` source is embedded for offline harness builds via `twinrt/source.go` in package `twinrt`: `//go:embed *.go explore/*.go shrink/*.go internal` exposed as `twinrt.SourceFS`. Test files are excluded by a filter when writing the copy. | `//go:embed` cannot reach parent directories, so the embed must live in `twinrt` itself (§10.2). |
+| D4 | `twinrt` source is embedded for offline harness builds via `twinrt/source.go` in package `twinrt`: `//go:embed *.go explore/*.go shrink/*.go conform/*.go internal` (`conform/doc.go` exists from Phase 1; the `SourceFS` completeness test in Phase 2 covers all four directories) exposed as `twinrt.SourceFS`. Test files are excluded by a filter when writing the copy. | `//go:embed` cannot reach parent directories, so the embed must live in `twinrt` itself (§10.2). |
 | D5 | Errors carry an exit-code category: `internal/exitcode` defines `type Error struct{ Code int; Err error }`. Commands never return early on a categorized condition that is not fatal to the remaining work; they collect every condition with `errors.Join`, and `exitcode.FromError` is the **sole** place that turns the joined error into an exit code (lowest non-zero, §5.4). | One selector; matches the precedence rule and lets e.g. a violation (1) and a corpus write failure (8) both be reported. |
-| D6 | All randomness uses `twinrt/internal/rng` (splitmix64 seeding + PCG-style generator implemented locally). Never `math/rand` global state. | Determinism across Go versions (§3.2, §8.5); `math/rand/v2` algorithms are stable, but owning the generator removes any doubt. |
+| D5a | Error wrapping: every package boundary and external operation (file I/O, `go` invocations, HTTP, subprocess) wraps with context via `fmt.Errorf("<operation> <subject>: %w", err)`; `exitcode.Error` implements `Unwrap`. Sentinel/typed errors (`twinrt.ErrAborted`, `*twinrt.ModelError`, `fs.ErrPermission`) stay reachable with `errors.Is`/`errors.As` through context wrappers, categorized errors, and nested joins — tested in `internal/exitcode/exitcode_test.go`. | Readable messages without losing programmatic checks. |
+| D11 | Diagnostics logging: `log/slog` with a text handler on stderr, injected via `internal/logging.New(w io.Writer, level)` (level from `--verbose`/`--quiet`). Standard fields: `cmd`, `op`, plus `seed` and `run` for exploration, `provider` and `attempt` for LLM calls/repairs, `path` for file operations. A redacting `slog.Handler` wrapper (`internal/redact`) scrubs API keys before any record is written. Logs go only to stderr, never into reports, traces, locks, or other deterministic artifacts, and carry no session IDs or timestamps when `--format json` is used for stdout. | Correlatable diagnostics without polluting deterministic outputs. |
+| D6 | All randomness goes through the public facade `twinrt.Rand` (`twinrt/rand.go`: `NewRand(seed uint64)`, `ForRun(master uint64, i int) *Rand`, `Uint64`, `Intn`, `Float64`, `Pick(n int) int`), backed by the generator in `twinrt/internal/rng` (splitmix64 seeding + PCG-style generator implemented locally). `twinrt/explore`, `twinrt/shrink`, and `conformance` all use the facade; only `twinrt` itself imports `internal/rng`. Never `math/rand` global state. | Determinism across Go versions (§3.2, §8.5); `math/rand/v2` algorithms are stable, but owning the generator removes any doubt. |
 | D7 | JSON output uses `encoding/json` with explicit struct field order; canonical JSON (§6.3.3) is produced by `twinrt.CanonicalJSON`. | Byte-identical reports. |
 | D8 | LLM clients are hand-written thin HTTP clients in `internal/llm/<provider>` on `net/http`; no vendor SDKs. | Keeps the dependency set small; only one call shape (single prompt → structured JSON) is needed. |
 | D9 | CLI framework: `github.com/spf13/cobra`. | Consistent with the sibling tools; subcommands + global flags. |
@@ -67,7 +69,7 @@ A buildable `faultline` binary with every command from §5.1 registered (unimple
 - `internal/version/version.go` (set via `-ldflags`; defaults `dev`)
 - `internal/archtest/imports_test.go`
 - `conformance/doc.go` (package placeholder so the arch test covers it from Phase 1; implemented in Phase 12)
-- `twinrt/explore/doc.go`, `twinrt/shrink/doc.go` (placeholders, implemented in Phases 6–7)
+- `twinrt/explore/doc.go`, `twinrt/shrink/doc.go`, `twinrt/conform/doc.go` (placeholders created here, before the Phase 2 embed directive references them; implemented in Phases 6, 7, and 12)
 - `internal/project/paths.go` — resolves `--dir`, `.faultline/` paths, spec/plan defaults.
 
 ### Key Decisions
@@ -115,6 +117,8 @@ The runtime types and algorithms every later phase depends on: `Value`, `TypeRef
 - `twinrt/model.go` — `Model`, `State`, `Mask`, `Outcome`, `Violation`, `ModelError`, `Observation`
 - `twinrt/internal/xxh3/xxh3.go`, `xxh3_test.go`, `testdata/vectors.json`
 - `twinrt/internal/rng/rng.go`, `rng_test.go`
+- `twinrt/rand.go`, `rand_test.go` — public `Rand` facade (D6); `twinrt/testdata/rand-vectors.json` holds the first 64 outputs of `ForRun(m, i)` for 4 (m, i) pairs; the same vectors are asserted by tests in `twinrt/explore` and `conformance` (Phase 12) so both consumers provably draw identical sequences
+- `twinrt/abort.go` — `AbortFlag` (wraps `sync/atomic.Bool`), `Abortable`, `ErrAborted` (§12.1)
 - `twinrt/source.go` (embed, D4)
 - `scripts/gen-xxh3-vectors/` (separate module)
 
@@ -180,7 +184,7 @@ Load, represent, and serialize `twin.yaml` (§6), including the type-expression 
 - Hash stability tests pass (whitespace, comments, key order in mappings).
 
 ### Risks
-- YAML ambiguities (e.g., `none`, `on`, `yes` as booleans) — YAML 1.2 via yaml.v3 treats `on`/`yes` as strings; add tests for enum members named `on`, `off`, `yes`, `no`.
+- YAML 1.1/1.2 differences — handled by D2's resolver. Tests: enum members `on`, `off`, `yes`, `no`; integers `0`, `-5`, rejected `0777`, `0o17`, `0x1F`, `1_000`; explicit `!!binary` and custom tags rejected; duplicate keys rejected; anchors rejected; each testdata IR in YAML and its JSON form produce equal `Twin` values and the same IR hash.
 
 ---
 
@@ -195,7 +199,7 @@ Parse, rewrite, safety-check, and type-check every guard, effect, invariant, `te
 - `internal/expr/check.go` — scope resolution and type checker producing a typed AST (`internal/expr/tast.go`)
 - `internal/expr/paths.go` — return-path analysis (V-TYPE-6), durable-write max count (V-WARN-1)
 - `internal/validate/validate.go` — runs all checks, collects `Diagnostic{ID, Severity, Path, Line, Col, Msg}`
-- `internal/validate/warnings.go` — V-WARN-1..6 (V-WARN-6 is computed in Phase 5 after codegen; the hook exists here)
+- `internal/validate/warnings.go` — V-WARN-1..5 and V-WARN-7 implemented and tested here; V-WARN-6 needs the generated line count, so its rule and tests land in Phase 5 (the hook exists here)
 - `internal/validate/statespace.go` — state-space bound (§6.3.4), reported as big.Int
 - `internal/cli/validate.go`
 - `internal/expr/fuzz_test.go`
@@ -211,6 +215,7 @@ Parse, rewrite, safety-check, and type-check every guard, effect, invariant, `te
 ### Tasks
 1. Rewriter with round-trip position mapping; tests for each rewrite.
 2. Allow-list: enumerate permitted `ast.Node` types explicitly; everything else → V-SAFE-2. Permitted calls → table of builtin names/arity (V-SAFE-3). Identifier resolution (V-SAFE-4).
+2a. V-TYPE-9 binding-count bound (computed with `math/big`), with positive/negative tests.
 3. Type checker: scopes (globals, actor state, `self`, `sender`, receive binding, params, locals, constants, enum members, quantifier vars); V-TYPE-1..8.
 4. Writes-only-to-own-state (V-TYPE-4), placement rules for `choose/send/fail/return` (V-TYPE-5), return analysis with `fail` exemption (V-TYPE-6).
 5. Refs checks V-REF-1..3 against actual spec/plan line counts.
@@ -219,7 +224,7 @@ Parse, rewrite, safety-check, and type-check every guard, effect, invariant, `te
 8. Fuzz test: arbitrary strings in guard/effect/invariant positions never panic and never yield an accepted program containing a disallowed node (checked by re-walking the accepted AST with an independent deny-list).
 
 ### Acceptance Criteria
-- One positive and one negative test per diagnostic ID (§16.1).
+- One positive and one negative test per diagnostic ID (§16.1), for every ID except V-WARN-6, whose tests are a Phase 5 acceptance criterion.
 - Fuzz target runs 5 minutes in CI nightly *(and 30 s in normal CI)* with no failures.
 - Examples from §6.8 and §6.9 type-check without errors.
 - Injection corpus (`internal/expr/testdata/injection/*.txt`: function literals, `os.Exit`, imports via selectors, goroutines, `unsafe`, string building, type conversions, labels, `defer`) is fully rejected.
@@ -254,7 +259,7 @@ Deterministic IR → Go generator producing `twin_gen.go` implementing `twinrt.M
   Enumerate and speculative are fused: one pass per binding vector.
 - Durable writes counted at runtime by the generated code incrementing `x.Durable++` at each durable write site (inside loops too) — matches dynamic counting (§6.8.3).
 - Loop domains (§6.8.2): when `D` is a collection value (set, map keys, sequence, `instances(a)`), generated code copies it into a slice at loop entry (bounded by the collection's max size: ≤ 32 elements for sequences, ≤ domain size for sets/maps, which are themselves limited by §6.3). When `D` is a type name, the domain is immutable, so the loop iterates `twinrt.Domain(t)` lazily with no snapshot. Quantifiers, `choose`, and param enumeration use the same rule.
-- Cost control: the validator (Phase 4) reports, per action, the binding-count bound (params × receive × choose domains). Cancellation uses the optional `twinrt.Abortable` interface (§12.1): the generated model struct holds `abort *atomic.Bool` set by `SetAbort`; `Enabled` and `Apply` (via `Exec`) poll it every 1,024 bindings or loop iterations and return early (`Apply` returns `twinrt.ErrAborted`). Each worker calls `New()` for its own model instance, so the flag is never shared across workers and never enters `State` or its encoding. The explorer discards any run or level interrupted this way (§8.5). A test with a 1,025-value `int` param and a 64-member enum choose verifies memory stays below 64 MiB and the run respects `--timeout`.
+- Cost control: V-TYPE-9 (§7.2, implemented in Phase 4) rejects any action whose binding-count bound exceeds 2^20, so one enabled set holds at most 2^20 events per action (≈ 100 bytes per event, so ≤ ~100 MiB per action at the extreme; the reference models stay below 10,000 events per state). Codegen allocates the enabled slice incrementally rather than pre-sizing it from the bound, and Phase 9 records peak RSS for every reference model in `docs/perf.md`. Cancellation uses the optional `twinrt.Abortable` interface (§12.1): the generated model struct holds `abort *twinrt.AbortFlag` set by `SetAbort`; `Enabled` and `Apply` (via `Exec`) poll it every 1,024 bindings or loop iterations and return early (`Apply` returns `twinrt.ErrAborted`). Each worker calls `New()` for its own model instance, so the flag is never shared across workers and never enters `State` or its encoding. The explorer discards any run or level interrupted this way (§8.5). A test with a 1,025-value `int` param and a 64-member enum choose verifies memory stays below 64 MiB and the run respects `--timeout`.
 - Receive removal happens before the effect (§6.8.1).
 - Model errors and `fail` are returned as values through `Exec`, giving the post-state "at the point of the error" (§8.7) without panics.
 - Messages: per-destination storage of (sender, dest) FIFO queues inside `State`; position indexing as §6.7.
@@ -269,13 +274,15 @@ Deterministic IR → Go generator producing `twin_gen.go` implementing `twinrt.M
 5. Faults: crash (up instances of listed actors, budget), restart (down instances, capacity check of `on_restart`, choice bindings), partial (per (binding, k) pair), global_crash (separate budget), drop/duplicate/reorder (shared budget, reorder not on head, duplicate capacity).
 6. Invariants (including model errors during invariant evaluation), `Terminal`, `Observe` (keys per §12.2 incl. `<actor>#<i>.up`), `Inspect` (full state per §12.1 Inspector), `Describe`.
 7. Line count of generated file → V-WARN-6 (> 600 lines).
+7a. `doc.go` is written only when absent (first generation); later generations never touch it, even if edited — tested by generating twice after modifying `doc.go`.
 8. Golden tests for 3 small IRs; compile-and-vet test that builds generated code in a temp module using a `replace` to the repo's `twinrt`.
 9. **Semantics test suite** (`semantics_test.go`): ~60 micro-IRs, each with expected enabled-event lists and post-states, covering: value semantics/no aliasing, loop snapshot, capacity counting own sends and freed receive slot, choose enumeration incl. empty domain, partial cut points across branches/loops, model error post-state, fail post-state, restart choices, guard errors, reorder/duplicate rules, budgets.
 
 ### Acceptance Criteria
 - Generated code for every testdata IR is gofmt-clean, passes `go vet`, and is byte-identical across two generations.
 - All semantics tests pass.
-- Generated code imports only stdlib + `twinrt` (checked by parsing imports).
+- Generated code imports exactly one package, `github.com/dshills/faultline/twinrt` (checked by parsing imports) — the same policy as the Phase 13 check (a); atomics are reached through `twinrt.AbortFlag`.
+- V-WARN-6 positive (> 600 generated lines) and negative tests.
 - For the §6.2–6.10 example IR, generated file ≤ 300 lines excluding blank/comment lines *(target from §18.3; a test records the count, failure only above 600)*.
 
 ### Risks
@@ -290,7 +297,7 @@ Deterministic IR → Go generator producing `twin_gen.go` implementing `twinrt.M
 `twinrt/explore`: random, swarm, exhaustive modes; fault scheduling; budgets; deadlock; model-error and guard-error handling; coverage statistics; parallel workers with the deterministic prefix rules of §8.5; corpus pre-replay hook (used in Phase 7).
 
 ### Files
-- `twinrt/explore/explore.go` — `Options`, `Run(model, opts) Report`
+- `twinrt/explore/explore.go` — `Options`, `Run(newModel func() twinrt.Model, opts Options) Report`. `Run` calls `newModel` once per worker (and once for the consumer's bookkeeping), so every worker owns an independent model and `AbortFlag`; the harness passes the generated `New`. Tests pass factories over fake models.
 - `twinrt/explore/random.go`, `swarm.go`, `exhaustive.go`
 - `twinrt/explore/schedule.go` — fault-rate selection (§8.4)
 - `twinrt/explore/prefix.go` — run-index prefix accounting for `--stop-after`/timeout
@@ -302,7 +309,7 @@ Deterministic IR → Go generator producing `twin_gen.go` implementing `twinrt.M
 - Per-run trace recorded as `[]twinrt.Event` (append-only, reused buffers).
 - **Coverage counting unit** (closes speccritic warning): `enabled` counts fully bound events present in the enabled set at each visited state; `fired` counts executed events; per invariant, `checked` counts states. Documented in the report schema and SPEC.md §8.8 clarification.
 - Swarm mask: drawn with the run's RNG before step 0; redraw up to 8 times; `restart` never masked; masking an action masks its partials (§8.3).
-- Exhaustive: level-synchronous BFS; visited set keyed by `Hash128` with full encoding compare on collision (§8.1); parent pointers to reconstruct shortest trace; workers parallelize successor generation within a level, then merge in canonical order to preserve determinism; `stop_reason` max_states|timeout.
+- Exhaustive: level-synchronous BFS; visited set keyed by `Hash128` with full encoding compare on collision (§8.1); parent pointers to reconstruct shortest trace. Within a level, the frontier is split into fixed **batches of 256 states in canonical frontier order**; at most `workers × 2` batches are in flight. Workers generate each batch's successors into a per-batch buffer; a single committer consumes batches strictly in batch order, dedupes against the visited set, and appends new states to the next frontier in canonical order — so peak buffered successors are bounded by `workers × 2 × 256 × max fan-out`; in addition, in-flight successor encodings of batches *other than the next one to commit* are capped at 256 MiB in total; the next-to-commit batch is always admitted regardless of the cap (reserved capacity), so the committer can always make progress and the protocol cannot deadlock. Workers waiting on the cap select on the run context, so waits are cancellable. The visited set is bounded by `--max-states`. Memory estimate is advisory only: before starting, the CLI prints a warning (no exit-code change) when `--max-states × average encoded state size of the first level` exceeds 75% of physical memory where the platform reports it (macOS `hw.memsize`, Linux `/proc/meminfo`); elsewhere it skips the estimate. Results do not depend on worker count. The committer stops dispatching as soon as committing would exceed `--max-states` (the cap point is therefore deterministic: the first state, in commit order, beyond the cap); in-flight batches are discarded. `stop_reason` max_states|timeout.
 - Timeout via `context.WithDeadline`, checked **before every event** inside a run and **before expanding each state** in exhaustive mode. A run interrupted by the deadline is discarded (it is not part of the reported prefix, §8.5). In exhaustive mode, the partially expanded level is discarded and the report covers fully completed levels only (`stop_reason: timeout`). Work per check is bounded: one enabled-set computation, whose size is bounded by the binding count the validator reports (§6.3.4 bound per action). Non-timeout behavior is unaffected, so determinism holds.
 - `--faults` override semantics (closes speccritic warning): the list names fault kinds to enable among `crash, partial_write, global_crash, drop, duplicate, reorder`; `restart` is not a selectable kind and is always available for down instances. Clarified in SPEC.md §5.3.
 
@@ -312,7 +319,7 @@ Deterministic IR → Go generator producing `twin_gen.go` implementing `twinrt.M
 3. Deadlock / terminal / masked_ends (§8.6).
 4. Violation naming and `--stop-after` counting of distinct names, multiple invariants per state (§5.3).
 5. Worker pool + prefix rules (§8.5): runs dispatched by index within a **bounded window** — at most `workers × 64` run indexes ahead of the consumer's committed prefix; workers block (backpressure) when the window is full, so buffered results never exceed `workers × 64`; results stored in an index-ordered buffer. A single **consumer** advances through results strictly in run-index order, accumulating distinct violation names; only when the consumer reaches the run index *f* at which the count of distinct names reaches `--stop-after` (never, when it is 0) does it stop dispatch of indexes > *f* and discard any already-finished results > *f*. Workers never decide the cutoff themselves.
-6. Exhaustive BFS with depth limit, max-states, completeness flag.
+6. Exhaustive BFS with depth limit, max-states, completeness flag, batched commit as above.
 7. Coverage stats and `unreached` list.
 
 ### Acceptance Criteria
@@ -325,6 +332,8 @@ Deterministic IR → Go generator producing `twin_gen.go` implementing `twinrt.M
 - Abort tests: a model whose single enabled-set computation enumerates 10⁷ bindings stops within `--timeout` + 1 s; a model whose single `Apply` runs nested loops of 10⁷ iterations likewise stops; with 8 workers aborting concurrently under `-race`, no data race is reported and the `Encode` of states produced before the abort is unchanged.
 - Exhaustive mode on a model with a known shortest counterexample of length 3 returns length 3; on a 1,200-state model returns `complete: true` and `states_checked == 1200`.
 - Hash-collision test: injected colliding hash function (test hook) still visits all distinct states.
+- Quota tests: with the cap set to 1 MiB (test hook), a delayed first batch, later batches filling the cap, and a first batch whose own output exceeds the cap — BFS completes with the same result as an uncapped run; cancelling during a cap wait returns within 1 s.
+- High-fan-out test: a level whose states each have ~500 successors, mostly duplicates — buffered successors never exceed the batch bound; the `--max-states` cut point and report are identical for workers ∈ {1,4,8}; a deadline during the level stops within 1 s and reports only completed levels.
 - Fault budgets, restart-without-budget, masking rules each covered by a unit test.
 
 ### Risks
@@ -378,18 +387,23 @@ End-to-end deterministic pipeline: `twin.yaml` → validate → codegen → offl
 
 ### Files
 - `internal/build/build.go` — writes `.faultline/build/` module, copies generated package and `twinrt.SourceFS`, synthesizes `go.mod` with `replace github.com/dshills/faultline => ./faultline-rt`, runs `go build` in the normalized environment of §10.2 (inherited `GOFLAGS`, `GOPROXY`, `GOWORK`, `GOTOOLCHAIN`, `CGO_ENABLED` are replaced, never merged — tested by setting conflicting values in the parent environment), toolchain detection (`$FAULTLINE_GO` or `go` on PATH, version ≥ 1.23)
-- `internal/build/cache.go` — binary cache keyed per §10.2
-- `internal/build/harness_main.go.tmpl` — harness `main`: reads options JSON from argv/stdin, runs corpus replay then exploration, writes report JSON to stdout
+- `internal/build/cache.go` — binary cache keyed per §10.2. The "Faultline version" component of the key is the release version **plus** a content hash computed at startup over the embedded `twinrt.SourceFS` and the harness template, so a development build (`version = dev`) with changed runtime or template code never reuses a stale harness. Test: change a byte in the embedded template (test hook) with the twin unchanged → cache miss.
+- `internal/build/harness_main.go.tmpl` — harness `main`: reads the options file named by its argument and dispatches on `mode` (see Key Decisions), writing JSONL progress and report records to stdout
 - `internal/report/text.go` — §15.1 renderer (color, `--no-color`), `internal/report/json.go` — §15.2
 - `internal/cli/{compile,run,replay,shrink,check}.go` — `check` here implements only the existing-`twin.yaml` path (compile + run); when `twin.yaml` is missing it exits 3 with "extraction not available in this build" until Phase 10 adds extraction.
 - `schemas/report.schema.json`
 
 ### Key Decisions
-- The CLI never links the generated model; it always runs the harness binary (single semantics source).
-- Harness protocol (§10.2; internal, unsupported for users): CLI → harness via a JSON options file path argument; harness → CLI only on stdout as JSONL: `{"progress":…}` records then one `{"report":…}` record. The harness writes nothing to stderr except Go runtime panics (which the CLI maps to exit 6).
+- The CLI never links the generated model; it always runs the harness binary (single semantics source). The harness has two modes selected by the options file: `explore` (this phase) and `conform` (added in Phase 12, see there).
+- Harness protocol (§10.2; internal, unsupported for users): CLI → harness via a JSON options file path argument; harness → CLI only on stdout as JSONL: `{"progress":…}` records then one `{"report":…}` record. The harness writes nothing to stderr except Go runtime panics (which the CLI maps to exit 6). Options carry `mode`:
+  - `explore` — exploration options (§5.3) and corpus traces inline; report per §15.2.
+  - `replay` — one trace inline plus `full: bool`; report contains `ir_match`, per-step `{event, enabled: bool, diff, state (if full)}`, the stop reason for an invalid step, and `reproduced: bool` with the observed violation.
+  - `shrink` — one trace inline; report contains validity/reproduction of the input, and on success the shrunk trace, `minimal`, original and shrunk lengths.
+  - `conform` — Phase 12.
+  The CLI maps `replay`/`shrink` reports to exit codes per §5.1 and writes any shrunk trace to the corpus.
 - `last-run.json` saved to `.faultline/cache/` with `ir_sha256` and `generated_sha256` (needed by freeze, §11.1).
 - Corpus replay results reported in a `corpus` section; a corpus `fail` → result `fail` (§11.2).
-- `replay`/`shrink` exit codes per §5.1 table (IR mismatch warning; disabled event → exit 4).
+- `replay`/`shrink` exit codes per §5.1 table (IR mismatch warning; disabled event → exit 4). Integration tests run both commands through the real harness subprocess: valid reproducing trace, trace that no longer reproduces, trace with a disabled event, trace from a different IR hash.
 
 ### Tasks
 1. Toolchain detection with clear exit-4 message naming the required version.
@@ -477,7 +491,7 @@ Implement the six reference models (§16.2), prove detection and shrink lengths 
 3. Validate/repair loop with diagnostics fed back; rejected-file writing; exit 3.
 4. `--force` / `.bak` behavior; refusal without `--force` (exit 2).
 5. Coverage report + `assumptions` copied into `coverage.json`.
-5a. Fault defaults (§6.10): prompt instructs the LLM to disable a fault only when the spec states the corresponding guarantee, and to record the spec ref on that fault entry. Validator rule V-WARN-7 (§7.4) is implemented in this phase in `internal/validate/warnings.go`. Fake-provider fixtures cover: spec stating exactly-once delivery → `messages.duplicate: false` with ref; spec silent → all faults enabled.
+5a. Fault defaults (§6.10): prompt instructs the LLM to disable a fault only when the spec states the corresponding guarantee, and to record the spec ref on that fault entry (V-WARN-7 from Phase 4 flags violations). Fake-provider fixtures cover: spec stating exactly-once delivery → `messages.duplicate: false` with ref; spec silent → all faults enabled.
 6. Extraction cache; `--no-cache`.
 7. `check` orchestration: extract-if-missing → compile → run; exit-code precedence.
 
@@ -531,19 +545,27 @@ Implement the six reference models (§16.2), prove detection and shrink lengths 
 ### Goals
 `conformance` package (Go adapter, `Run`, `Options`), subprocess JSONL protocol (§12.3), procedure (§12.4) with divergence shrinking, and `faultline conform` (`--cmd`, `--go-test`).
 
+### Execution Architecture
+- The conformance engine (procedure, outcome matching, divergence shrinking, JSONL protocol codec) lives in `twinrt/conform`, inside the embedded runtime subtree (D4), so the offline harness can compile it. It takes the adapter as an interface and the subprocess pipes as `io.Reader`/`io.Writer` plus a `kill func()`; it never imports `os` or `os/exec` (Phase 13 check (b)).
+- The public `conformance` package is a thin wrapper over `twinrt/conform` for in-process Go adapters (`Run(t, model, adapter, opts)`).
+- **`faultline conform --cmd`**: the CLI builds the harness (Phase 8 cache) and runs it in `conform` mode. The options file carries the adapter argv (already shell-word split by the CLI), `runs`, `depth`, `seed`, `step_timeout`, `fault_rate`, and the corpus traces to replay (read by the CLI, passed inline). The **harness** starts the adapter process with `os/exec` (in the fixed `main` template, not in `twinrt`), owns both the generated model and the subprocess, and enforces step timeouts (SIGTERM, SIGKILL after 1 s). It emits `progress` records and one `report` record containing results, dispositions, and every divergence/counterexample trace inline. The **CLI** writes trace files to `.faultline/corpus/` (exit 8 on failure), renders the report, and maps exit codes. Cancellation: on SIGINT/SIGTERM the CLI forwards SIGTERM to the harness and waits up to 3 s, then sends SIGKILL. The harness, on SIGTERM, sends SIGTERM to the adapter, waits up to 1 s, sends SIGKILL, reaps it with `Wait`, then exits 1 with a partial report (`result: interrupted`). The adapter runs in its own process group so the kill reaches its children. Integration test: interrupt an active `conform --cmd` session against an adapter that ignores SIGTERM and spawns a child; assert the CLI exits within 5 s and no harness, adapter, or adapter-child process remains.
+- **`faultline conform --go-test`**: unchanged — the user's test binary links the generated package and `conformance` directly.
+
 ### Files
-- `conformance/conformance.go` — `Adapter`, `Options`, `Run(t, model, adapter, opts)`
-- `conformance/procedure.go` — event generation from the twin, outcome matching, divergence reporting
-- `conformance/subprocess.go` — protocol client, `hello` handshake, timeouts
+- `conformance/conformance.go` — `Adapter`, `Options`, `Run(t, model, adapter, opts)`; wraps `twinrt/conform`
+- `twinrt/conform/procedure.go` — event generation from the twin (random choices via `twinrt.Rand`, D6; runs execute sequentially on one model), outcome matching, divergence reporting
+- `twinrt/conform/protocol.go` — JSONL codec, `hello` handshake, request IDs, per-step deadline handling over provided pipes
+- `twinrt/conform/divergence.go` — shrinking with the divergence oracle (§12.4)
 - `conformance/protocol.schema.json`
-- `conformance/divergence.go` — shrinking with the divergence oracle (§12.4)
+- `internal/build/harness_main.go.tmpl` — extended with `conform` mode (process start/kill, signal handling)
 - `internal/cli/conform.go` — `--cmd` (shell-word split with `github.com/google/shlex`-equivalent local implementation to keep `conformance` stdlib-only; the splitter lives in `internal/shellwords`), `--go-test` (parses `go test -json`, `FAULTLINE-RESULT` lines), `--strict`, `--step-timeout`, `--runs`, `--depth`, `--seed`
 - `testdata/conform/order_lifecycle/` — Go reference implementation (correct + seeded-bug build tag), Go adapter test, and a subprocess adapter (`cmd/adapter/main.go`) for the same implementation
 
 ### Key Decisions
 - Matching: implementation result matches if equal (return value + observation) to the outcome of any twin event equal to the sent event modulo `Choices` (§12.3–12.4); continue from the first match in canonical order.
 - Unsupported events: `partial`, message faults, `guard_error` always unsupported in v1; adapter may add `crash`, `restart`, `global_crash`. Corpus traces containing them → `unsupported` disposition (§12.4).
-- Twin failures during conformance (`twin_failure`, exit 1) and corpus `diverged_path` disposition are implemented exactly per §12.4 steps 5–6; `twin_failure` is part of the `FAULTLINE-RESULT` enum (§12.3).
+- Twin failures during conformance (`twin_failure`, exit 1), corpus `diverged_path`, and `capability_exhausted` (unfiltered-enabled-set rule, §12.4) are implemented exactly per §12.4; tests use adapters that declare `restart` and `global_crash` unsupported against a model where those are the only remaining events.
+- `twin_failure` is part of the `FAULTLINE-RESULT` enum (§12.3).
 - Step-zero divergence: reported with an empty trace, no shrinking (Phase 7 decision).
 - `conformance.Run` logs `FAULTLINE-RESULT {json}` via `t.Log` for `--go-test` mapping (exit 0/1/7).
 
@@ -551,7 +573,8 @@ Implement the six reference models (§16.2), prove detection and shrink lengths 
 1. Procedure engine shared by Go and subprocess adapters (adapter abstracted behind an internal interface).
 2. Observation diff (field-level, path `$return` for return values).
 3. Divergence shrinking reusing `twinrt/shrink` with a pluggable oracle.
-4. Subprocess client: hello, request/response IDs, malformed/timeout/exit → `adapter_error`.
+4. Subprocess client (codec in `twinrt/conform`, process management in the harness template): hello, request/response IDs, malformed/timeout/exit → `adapter_error`.
+4a. Harness `conform` mode and CLI plumbing per "Execution Architecture"; report schema extended with a `conform` section; `SourceFS` embed pattern extended with `conform/*.go`.
 5. `faultline conform`: freeze gate (§11.3), corpus replay first, then random runs; report and exit codes.
 6. Reference implementation + adapters; tests for pass, seeded divergence, adapter crash, timeout, protocol mismatch.
 
@@ -563,6 +586,7 @@ Implement the six reference models (§16.2), prove detection and shrink lengths 
 - Subprocess adapter timeout: the child receives SIGTERM, then SIGKILL after 1 s; no zombie process remains (checked via `os.FindProcess`/`Wait`).
 - `--go-test` with a pattern that matches no test → 7; an unrelated failing test without a `FAULTLINE-RESULT` line → 7.
 - `--go-test`: passing test → 0; divergence, adapter error, or twin failure → 1; compile error in test package → 7.
+- `--go-test` runs `go test` with `GOPROXY=off`, `GOFLAGS=-mod=mod`, `GOTOOLCHAIN=local` (the user's test module must already have all its dependencies in the Go module cache; vendor mode is not supported because `-mod=mod` is forced; a missing dependency surfaces as exit 7 with Go's message, and the README states this requirement). Faultline itself makes no network calls in `conform`; network use by the user's adapter subprocess or test code is outside Faultline's control and documented as such in the README. Covered by the Linux `unshare -rn` job with a pre-populated module cache.
 - A deliberately broken frozen twin (invariant reachable in 3 steps) yields `twin_failure` and a saved counterexample.
 - Stale or missing lock → exit 5.
 
@@ -586,8 +610,8 @@ Meet §16.3–16.4 and §17: e2e flows without network, cross-platform CI, secur
 ### Key Decisions
 - Fake provider selected via hidden env `FAULTLINE_LLM_PROVIDER=fake` + `FAULTLINE_FAKE_RESPONSES=<dir>`; rejected unless the binary is built with the `e2etest` build tag, so it cannot be enabled in releases.
 - Security review checklist (§17), three separate checks:
-  (a) **Generated source:** every generated file imports only `github.com/dshills/faultline/twinrt` (static import check on each golden and reference-model output).
-  (b) **Runtime helpers:** the direct imports of `twinrt`, `twinrt/internal/...`, `twinrt/explore`, and `twinrt/shrink` exclude `os`, `os/exec`, `net`, `net/http`, `syscall`, `unsafe`, `plugin`, and `runtime/debug`. `embed` and `io/fs` are explicitly permitted in `twinrt` because `SourceFS` (D4) is read-only data compiled into the binary and grants no filesystem access. Only the harness `main` (generated from a fixed template, not from IR) imports `os` to read its options file and write stdout.
+  (a) **Generated source:** every generated file imports exactly `github.com/dshills/faultline/twinrt` and nothing else (same rule as Phase 5; static import check on each golden and reference-model output). `sync/atomic` is used only inside `twinrt.AbortFlag`.
+  (b) **Runtime helpers:** the direct imports of `twinrt`, `twinrt/internal/...`, `twinrt/explore`, `twinrt/shrink`, and `twinrt/conform` (which runs inside the harness and processes model-derived events) are drawn from the explicit allow-list in `internal/archtest/runtime_allow.go` (including `sync`, `sync/atomic`, `context`, `time`, `errors`, `fmt`, `sort`, `slices`, `strings`, `strconv`, `math`, `math/big`, `math/bits`, `encoding/binary`, `encoding/json`, `encoding/hex`, `crypto/sha256`, `bytes`, `iter`, `embed`, `io/fs`) and in particular exclude `os`, `os/exec`, `net`, `net/http`, `syscall`, `unsafe`, `plugin`, and `runtime/debug`. `embed` and `io/fs` are explicitly permitted in `twinrt` because `SourceFS` (D4) is read-only data compiled into the binary and grants no filesystem access. Only the harness `main` (generated from a fixed template, not from IR) imports `os` to read its options file and write stdout.
   (c) **Generated operations:** codegen emits calls only to the `twinrt` helper allow-list in `internal/codegen/helpers.go`; a test parses every generated file and fails on any call to an identifier outside that list. Together with the Phase 4 validator fuzz test, this shows IR cannot reach filesystem or process capabilities.
   Plus: key redaction test; subprocess command never built from IR/spec.
 
