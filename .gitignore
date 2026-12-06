@@ -1,0 +1,8 @@
+/faultline
+/bin/
+/dist/
+*.test
+*.out
+coverage.txt
+.faultline/build/
+.faultline/cache/
