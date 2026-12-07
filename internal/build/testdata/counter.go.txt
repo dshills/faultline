@@ -1,0 +1,48 @@
+// Package counter is a hand-written stand-in for a generated twin.
+package counter
+
+import "github.com/dshills/faultline/twinrt"
+
+var xT = twinrt.IntType(0, 3)
+
+type model struct{}
+
+// New returns the model.
+func New() twinrt.Model { return model{} }
+
+func (model) Name() string       { return "counter" }
+func (model) Init() twinrt.State { return twinrt.Int(xT, 0) }
+func (model) Enabled(s twinrt.State, _ twinrt.Mask) []twinrt.Event {
+	x := s.(twinrt.Value).AsInt()
+	var out []twinrt.Event
+	if x < 3 {
+		out = append(out, twinrt.Event{Type: twinrt.EventAction, Instance: twinrt.InstanceRef{Actor: "c"}, Action: "Inc"})
+	}
+	if x > 0 {
+		out = append(out, twinrt.Event{Type: twinrt.EventAction, Instance: twinrt.InstanceRef{Actor: "c"}, Action: "Reset"})
+	}
+	return out
+}
+func (model) Apply(s twinrt.State, e twinrt.Event) ([]twinrt.Outcome, error) {
+	x := s.(twinrt.Value).AsInt()
+	if e.Action == "Reset" {
+		return []twinrt.Outcome{{State: twinrt.Int(xT, 0)}}, nil
+	}
+	return []twinrt.Outcome{{State: twinrt.Int(xT, x+1)}}, nil
+}
+func (model) Invariants(s twinrt.State) []twinrt.Violation {
+	if s.(twinrt.Value).AsInt() == 2 {
+		return []twinrt.Violation{{Name: "NotTwo", Kind: twinrt.ViolationInvariant}}
+	}
+	return nil
+}
+func (model) Terminal(s twinrt.State) (bool, *twinrt.ModelError) { return true, nil }
+func (model) Observe(s twinrt.State) twinrt.Observation {
+	return twinrt.Observation{"x": s.(twinrt.Value)}
+}
+func (m model) Inspect(s twinrt.State) twinrt.Observation { return m.Observe(s) }
+func (model) Encode(s twinrt.State) []byte               { return twinrt.EncodeValue(s.(twinrt.Value)) }
+func (model) Describe() twinrt.Schema {
+	return twinrt.Schema{Name: "counter", Actors: []twinrt.ActorSchema{{Name: "c", Count: 1}},
+		Actions: []twinrt.ActionSchema{{Name: "Inc", Actor: "c"}, {Name: "Reset", Actor: "c"}}}
+}

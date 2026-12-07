@@ -1,0 +1,16 @@
+FAIL  invariant NoShipWithoutPayment violated after 2 events (shrunk from 37)
+      seed 8823114 run 4120   mode swarm   twin orderservice (ir 3f9a2c1e)
+
+  #  event                                         changed state
+  0  (init)
+  1  server#0  Pay(id=0)  [partial cut 1]          db_orders[0].status: pending → paid
+                                                   server#0.up: true → false
+  2  server#1  Ship(id=0)                          db_orders[0].status: paid → shipped
+     ✗ NoShipWithoutPayment
+         db_orders[0].status == shipped
+         has(payments, 0) == false
+
+  Invariant  NoShipWithoutPayment   SPEC.md:101
+  Actions    Pay SPEC.md:44-49 · Ship SPEC.md:55-58
+  Minimal    yes
+  Replay     faultline replay .faultline/corpus/a41f0c92d7e3.trace.json

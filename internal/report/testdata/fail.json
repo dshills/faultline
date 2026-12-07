@@ -1,0 +1,83 @@
+{
+  "faultline_version": "0.1.0",
+  "command": "run",
+  "twin": {
+    "name": "orderservice",
+    "ir_sha256": "3f9a2c1e0000"
+  },
+  "config": {
+    "mode": "swarm",
+    "seed": 8823114
+  },
+  "result": "fail",
+  "stats": {
+    "runs_completed": 4121,
+    "states_checked": 98213
+  },
+  "coverage": {},
+  "violations": [
+    {
+      "invariant": "NoShipWithoutPayment",
+      "kind": "invariant",
+      "run": 4120,
+      "seed": 8823114,
+      "original_length": 37,
+      "length": 2,
+      "minimal": true,
+      "trace_file": ".faultline/corpus/a41f0c92d7e3.trace.json",
+      "steps": [
+        {
+          "index": 1,
+          "event": {
+            "type": "partial",
+            "instance": "server#0",
+            "action": "Pay",
+            "params": {
+              "id": 0
+            },
+            "cut": 1
+          },
+          "diff": [
+            {
+              "path": "db_orders[0].status",
+              "before": "pending",
+              "after": "paid"
+            },
+            {
+              "path": "server#0.up",
+              "before": true,
+              "after": false
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "event": {
+            "type": "action",
+            "instance": "server#1",
+            "action": "Ship",
+            "params": {
+              "id": 0
+            }
+          },
+          "diff": [
+            {
+              "path": "db_orders[0].status",
+              "before": "paid",
+              "after": "shipped"
+            }
+          ]
+        }
+      ],
+      "refs": [
+        "SPEC.md:101"
+      ],
+      "details": [
+        "db_orders[0].status == shipped",
+        "has(payments, 0) == false"
+      ]
+    }
+  ],
+  "warnings": [],
+  "exit_code": 1
+}

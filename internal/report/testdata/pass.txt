@@ -1,0 +1,2 @@
+PASS  4121 runs, 98213 states checked, no violations
+      seed 8823114   mode swarm   twin orderservice (ir 3f9a2c1e)
