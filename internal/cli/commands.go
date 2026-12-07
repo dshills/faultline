@@ -22,7 +22,16 @@ func (a *App) initCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Create .faultline/config.yaml and .faultline/.gitignore",
-		Args:  cobra.NoArgs,
+		Long: `Create .faultline/config.yaml with the built-in defaults and write
+.faultline/.gitignore (build/ and cache/). An existing .gitignore keeps its
+rules; missing entries are appended.
+
+llm.model is left empty: set it (and llm.provider) before running extract
+or check. init refuses to overwrite an existing config unless --force is
+given. No LLM or network access.`,
+		Example: `  faultline init
+  faultline init --dir ./myservice --force`,
+		Args: cobra.NoArgs,
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing config")
 	cmd.RunE = a.run(func(*cobra.Command, []string) error {
@@ -76,7 +85,9 @@ func (a *App) versionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print version, commit, and twinrt version",
-		Args:  cobra.NoArgs,
+		Long: `Print the faultline version, the commit it was built from, and the
+version of the twinrt runtime embedded into generated harnesses.`,
+		Args: cobra.NoArgs,
 		RunE: a.run(func(*cobra.Command, []string) error {
 			_, err := fmt.Fprintf(a.Stdout, "faultline %s (%s) twinrt %s\n", version.Version, version.Commit, twinrt.Version)
 			return err

@@ -17,7 +17,20 @@ import (
 
 func (a *App) replayCmd() *cobra.Command {
 	var full bool
-	cmd := &cobra.Command{Use: "replay <trace-file>", Short: "Re-execute a saved trace step by step", Args: cobra.ExactArgs(1)}
+	cmd := &cobra.Command{
+		Use:   "replay <trace-file>",
+		Short: "Re-execute a saved trace step by step",
+		Long: `Re-execute a saved trace against the current twin and print each step and
+the state it changed (--full prints the complete state after every step).
+
+If the trace was recorded against a different IR, a warning is printed and
+replay proceeds. Exits 1 if the trace still fails as recorded, 0 if it
+completes without the recorded failure, and 4 if an event is not enabled
+at its position (the state and reason are printed).`,
+		Example: `  faultline replay .faultline/corpus/3f2a9c01b7de.trace.json
+  faultline replay --full .faultline/corpus/3f2a9c01b7de.trace.json`,
+		Args: cobra.ExactArgs(1),
+	}
 	cmd.Flags().BoolVar(&full, "full", false, "print the complete state after each step")
 	cmd.RunE = a.run(func(cmd *cobra.Command, args []string) error {
 		return a.replay(cmd, args[0], full)

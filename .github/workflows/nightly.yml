@@ -13,3 +13,12 @@ jobs:
           go-version: stable
       - run: go test ./internal/expr -run '^$' -fuzz FuzzExpr -fuzztime 5m
       - run: go test ./internal/shellwords -run '^$' -fuzz FuzzSplit -fuzztime 1m
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: make acceptance

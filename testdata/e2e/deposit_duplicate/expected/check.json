@@ -1,0 +1,9 @@
+{
+  "exit_code": 1,
+  "result": "fail",
+  "twin": "double_apply",
+  "repairs": 1,
+  "violations": {
+    "AtMostOnce": 4
+  }
+}

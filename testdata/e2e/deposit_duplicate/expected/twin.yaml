@@ -1,0 +1,71 @@
+version: 1
+name: double_apply
+description: 'BUG: HandleDeposit credits every deposit message it receives without remembering which request ids it has applied, so a deposit message duplicated by the at-least-once network is credited twice.'
+sources:
+  spec: {path: specs/SPEC.md, sha256: "e54086a86180d6d9f0e8fbda2c11905549c26080569a9313d422bb5ffe90ae81"}
+types:
+  ReqID: int[0..0]
+  Deposit: 'record{id: ReqID, amount: int[1..1]}'
+  Amount: int[0..2]
+globals:
+  - name: requested
+    type: int[0..1]
+    durability: durable
+    refs: ["SPEC.md:10-11"]
+actors:
+  - name: client
+    count: 1
+    refs: ["SPEC.md:10-12"]
+  - name: server
+    count: 1
+    state:
+      - name: balance
+        type: Amount
+        durability: durable
+    refs: ["SPEC.md:5-6"]
+channels:
+  - name: deposits
+    from: client
+    to: server
+    message: Deposit
+    capacity: 2
+    ordering: unordered
+    refs: ["SPEC.md:10-12", "SPEC.md:30-32"]
+actions:
+  - name: SendDeposit
+    actor: client
+    guard: requested == 0
+    effect: |
+      requested = 1
+      for s in instances(server) {
+        send(deposits, s, Deposit{id: 0, amount: 1})
+      }
+    refs: ["SPEC.md:10-12"]
+  - name: HandleDeposit
+    actor: server
+    receive: {channel: deposits, as: m}
+    effect: balance = balance + m.amount
+    refs: ["SPEC.md:14-15"]
+invariants:
+  - name: AtMostOnce
+    expr: all(s in instances(server), balance@s <= requested)
+    refs: ["SPEC.md:22-23"]
+terminal: requested == 1 && all(s in instances(server), balance@s == requested)
+faults:
+  crash_restart:
+    actors: [server]
+    max_per_run: 1
+    refs: ["SPEC.md:32-34"]
+  partial_write:
+    enabled: true
+  global_crash:
+    enabled: false
+    max_per_run: 0
+    refs: ["SPEC.md:33-34"]
+  messages:
+    drop: false
+    duplicate: true
+    reorder: false
+    channels: [deposits]
+    max_per_run: 2
+    refs: ["SPEC.md:30-32"]

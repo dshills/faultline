@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "name": "torn_transfer",
+  "description": "FIX: Transfer first durably journals the post-transfer balances, then debits, credits, and clears the journal; on_restart replays a journaled transfer, so a crash between the debit and the credit can no longer lose money.",
+  "types": {
+    "Bal": "int[0..Total]",
+    "Journal": "record{active: bool, a: Bal, b: Bal}"
+  },
+  "constants": {
+    "Total": 2
+  },
+  "globals": [
+    {
+      "name": "bal_a",
+      "type": "Bal",
+      "durability": "durable",
+      "init": 2,
+      "refs": [
+        "SPEC.md:5-7"
+      ]
+    },
+    {
+      "name": "bal_b",
+      "type": "Bal",
+      "durability": "durable",
+      "init": 0,
+      "refs": [
+        "SPEC.md:5-7"
+      ]
+    },
+    {
+      "name": "journal",
+      "type": "Journal",
+      "durability": "durable",
+      "refs": [
+        "SPEC.md:16-19"
+      ]
+    }
+  ],
+  "actors": [
+    {
+      "name": "teller",
+      "count": 1,
+      "on_restart": "if journal.active {\n  bal_a = journal.a\n  bal_b = journal.b\n  journal.active = false\n}",
+      "refs": [
+        "SPEC.md:5",
+        "SPEC.md:21-22"
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "name": "Transfer",
+      "actor": "teller",
+      "guard": "bal_a >= 1 && !journal.active",
+      "effect": "journal = Journal{active: true, a: bal_a - 1, b: bal_b + 1}   # durable write 1\nbal_a = journal.a                                            # durable write 2 (debit)\nbal_b = journal.b                                            # durable write 3 (credit)\njournal.active = false                                       # durable write 4",
+      "atomic": false,
+      "refs": [
+        "SPEC.md:11-19"
+      ]
+    }
+  ],
+  "invariants": [
+    {
+      "name": "Conservation",
+      "expr": "(!journal.active && bal_a + bal_b == Total) || (journal.active && journal.a + journal.b == Total)",
+      "refs": [
+        "SPEC.md:26-28"
+      ]
+    }
+  ],
+  "terminal": "bal_a == 0 && !journal.active",
+  "faults": {
+    "crash_restart": {
+      "actors": [
+        "teller"
+      ],
+      "max_per_run": 2,
+      "refs": [
+        "SPEC.md:32-33"
+      ]
+    },
+    "partial_write": {
+      "enabled": true,
+      "refs": [
+        "SPEC.md:32-33"
+      ]
+    },
+    "global_crash": {
+      "enabled": false,
+      "max_per_run": 0,
+      "refs": [
+        "SPEC.md:34-35"
+      ]
+    },
+    "messages": {
+      "drop": true,
+      "duplicate": true,
+      "reorder": true,
+      "max_per_run": 4
+    }
+  }
+}

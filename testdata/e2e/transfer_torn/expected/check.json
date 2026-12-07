@@ -1,0 +1,9 @@
+{
+  "exit_code": 1,
+  "result": "fail",
+  "twin": "torn_transfer",
+  "repairs": 0,
+  "violations": {
+    "Conservation": 1
+  }
+}

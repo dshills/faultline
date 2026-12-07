@@ -1,0 +1,69 @@
+version: 1
+name: torn_transfer
+description: 'FIX: Transfer first durably journals the post-transfer balances, then debits, credits, and clears the journal; on_restart replays a journaled transfer, so a crash between the debit and the credit can no longer lose money.'
+sources:
+  spec: {path: specs/SPEC.md, sha256: "a352d9aae3ca9a151b9786c9b628641792d197d56b6f1d2bd0dcd2984658362f"}
+  plan: {path: specs/PLAN.md, sha256: "032caa73a52b641bd1494a0d89b8e976336a9bd9ea4aed883daa6db2ca572d87"}
+types:
+  Bal: int[0..Total]
+  Journal: 'record{active: bool, a: Bal, b: Bal}'
+constants:
+  Total: 2
+globals:
+  - name: bal_a
+    type: Bal
+    durability: durable
+    init: 2
+    refs: ["SPEC.md:5-7"]
+  - name: bal_b
+    type: Bal
+    durability: durable
+    init: 0
+    refs: ["SPEC.md:5-7"]
+  - name: journal
+    type: Journal
+    durability: durable
+    refs: ["SPEC.md:16-19"]
+actors:
+  - name: teller
+    count: 1
+    on_restart: |
+      if journal.active {
+        bal_a = journal.a
+        bal_b = journal.b
+        journal.active = false
+      }
+    refs: ["SPEC.md:5", "SPEC.md:21-22"]
+actions:
+  - name: Transfer
+    actor: teller
+    guard: bal_a >= 1 && !journal.active
+    effect: |
+      journal = Journal{active: true, a: bal_a - 1, b: bal_b + 1}   # durable write 1
+      bal_a = journal.a                                            # durable write 2 (debit)
+      bal_b = journal.b                                            # durable write 3 (credit)
+      journal.active = false                                       # durable write 4
+    atomic: false
+    refs: ["SPEC.md:11-19"]
+invariants:
+  - name: Conservation
+    expr: (!journal.active && bal_a + bal_b == Total) || (journal.active && journal.a + journal.b == Total)
+    refs: ["SPEC.md:26-28"]
+terminal: bal_a == 0 && !journal.active
+faults:
+  crash_restart:
+    actors: [teller]
+    max_per_run: 2
+    refs: ["SPEC.md:32-33"]
+  partial_write:
+    enabled: true
+    refs: ["SPEC.md:32-33"]
+  global_crash:
+    enabled: false
+    max_per_run: 0
+    refs: ["SPEC.md:34-35"]
+  messages:
+    drop: true
+    duplicate: true
+    reorder: true
+    max_per_run: 4

@@ -17,7 +17,12 @@ func (a *App) shrinkCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "shrink <trace-file>",
 		Short: "Re-shrink a saved counterexample",
-		Args:  cobra.ExactArgs(1),
+		Long: `Minimize a saved counterexample against the current twin and write the
+shrunk trace to .faultline/corpus. Prints the same IR-mismatch warning as
+replay. If the trace is invalid or does not reproduce in the current twin,
+shrink exits 4 without writing anything.`,
+		Example: `  faultline shrink .faultline/corpus/3f2a9c01b7de.trace.json`,
+		Args:    cobra.ExactArgs(1),
 		RunE: a.run(func(cmd *cobra.Command, args []string) error {
 			return a.shrink(cmd, args[0])
 		}),

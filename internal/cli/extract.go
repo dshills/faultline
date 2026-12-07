@@ -28,7 +28,28 @@ const extractMaxTokens = 32000
 
 func (a *App) extractCmd() *cobra.Command {
 	var force, noCache bool
-	cmd := &cobra.Command{Use: "extract", Short: "Generate twin.yaml from the spec and plan (uses an LLM)", Args: cobra.NoArgs}
+	cmd := &cobra.Command{
+		Use:   "extract",
+		Short: "Generate twin.yaml from the spec and plan (uses an LLM)",
+		Long: `Send the spec (and plan, if any) to the configured LLM provider and write
+the resulting Twin IR to .faultline/twin.yaml, plus .faultline/coverage.json
+listing the model's assumptions and spec sections with no IR reference.
+
+The returned IR is validated; on errors the diagnostics are sent back for
+repair up to llm.max_repair_attempts times. If it still fails, the last
+candidate is written to .faultline/twin.rejected.yaml and extract exits 3.
+
+extract refuses to overwrite an existing twin.yaml (exit 2) unless --force
+is given; the old file is then saved to twin.yaml.bak. Responses are cached
+under .faultline/cache/extract/ unless --no-cache is given.
+
+The API key is read from the provider's environment variable:
+ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY.`,
+		Example: `  faultline extract
+  faultline extract --provider anthropic --model <model> --force
+  faultline extract --plan="" --no-cache`,
+		Args: cobra.NoArgs,
+	}
 	llmFlags(cmd)
 	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing twin.yaml (saved to twin.yaml.bak)")
 	cmd.Flags().BoolVar(&noCache, "no-cache", false, "bypass the extraction cache")
@@ -56,12 +77,24 @@ func (a *App) logger() *slog.Logger {
 	return slog.New(redact.NewHandler(slog.NewTextHandler(a.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}), a.secrets()))
 }
 
+// newFakeProvider constructs the recorded-response provider. It is nil
+// except in binaries built with the e2etest tag (see fake_e2e.go), so
+// release builds contain no fake construction path.
+var newFakeProvider func() (llm.Provider, error)
+
 // provider constructs the configured LLM provider. Tests replace it via
 // App.NewProvider.
 func (a *App) provider() (llm.Provider, error) {
 	name, model := a.Settings.LLM.Provider, a.Settings.LLM.Model
 	if a.NewProvider != nil {
 		return a.NewProvider(name, model)
+	}
+	if name == "fake" && newFakeProvider != nil {
+		p, err := newFakeProvider()
+		if err != nil {
+			return nil, exitcode.Wrap(exitcode.Extraction, err)
+		}
+		return p, nil
 	}
 	p, err := llm.New(name, model, llm.Options{
 		Timeout: a.Settings.LLM.Timeout.Std(),

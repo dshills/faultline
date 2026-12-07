@@ -75,8 +75,25 @@ func (a *App) Execute(args []string) error {
 
 func (a *App) newRoot() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "faultline",
-		Short:         "Fuzz and break an architecture from its spec before writing production code",
+		Use:   "faultline",
+		Short: "Fuzz and break an architecture from its spec before writing production code",
+		Long: `Faultline turns specs/SPEC.md (and optionally specs/PLAN.md) into a small
+executable behavioral model, the twin (.faultline/twin.yaml), and explores it
+with randomized interleavings, crash-restarts, partial writes, and message
+faults. Violations are reported as shrunk, replayable counterexample traces
+that point back to spec lines. A passing twin can be frozen and used to
+differential-test the real implementation (conform).
+
+Only extract (and check, when twin.yaml is missing) call an LLM. Every other
+command is offline, and exploration is reproducible from the printed seed.
+
+Exit codes: 0 ok, 1 violation/divergence, 2 usage, 3 extraction failure,
+4 model error, 5 freeze state, 6 internal, 7 external tool, 8 I/O.`,
+		Example: `  faultline init
+  faultline check
+  faultline replay .faultline/corpus/<id>.trace.json
+  faultline freeze
+  faultline conform --cmd ./bin/adapter`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {

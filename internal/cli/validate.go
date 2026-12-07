@@ -21,8 +21,16 @@ func (a *App) validateCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "validate",
 		Short: "Run static checks on twin.yaml",
-		Args:  cobra.NoArgs,
-		RunE:  a.run(func(*cobra.Command, []string) error { return a.validate() }),
+		Long: `Run the static checks of SPEC.md section 7 on .faultline/twin.yaml:
+expression-language safety, types and structure, spec/plan references, and
+warnings. Each diagnostic has an ID, severity, IR path, and position. The
+state-space upper bound is also reported.
+
+Exits 4 if any error is found; warnings alone exit 0.`,
+		Example: `  faultline validate
+  faultline validate --format json`,
+		Args: cobra.NoArgs,
+		RunE: a.run(func(*cobra.Command, []string) error { return a.validate() }),
 	}
 }
 

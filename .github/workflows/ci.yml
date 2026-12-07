@@ -5,19 +5,98 @@ on:
   pull_request:
 jobs:
   test:
+    name: test (${{ matrix.platform }}, go ${{ matrix.go }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         go: ["stable", "1.23"]
+        platform: [linux/amd64, linux/arm64, darwin/arm64, darwin/amd64]
+        include:
+          - platform: linux/amd64
+            os: ubuntu-latest
+          - platform: linux/arm64
+            os: ubuntu-24.04-arm
+          - platform: darwin/arm64
+            os: macos-latest
+          # macos-13 (the last Intel image of that line) is retired;
+          # macos-15-intel is GitHub's Intel macOS runner.
+          - platform: darwin/amd64
+            os: macos-15-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go }}
+      - name: Check runner architecture
+        run: test "$(go env GOOS)/$(go env GOARCH)" = "${{ matrix.platform }}"
       - run: go build ./...
       - run: go test -race ./...
+
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: make e2e
+
+  # Authoritative proof that non-extracting commands never touch the network
+  # (SPEC.md §3.2, PLAN.md Phase 13): the suite runs in a user+network
+  # namespace with only loopback, after the module and build caches are warmed.
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Allow unprivileged user namespaces
+        # Ubuntu 24.04 restricts them through AppArmor by default.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Warm module and build caches
+        run: |
+          go mod download
+          go build ./...
+          go test -count=1 -run '^$' ./internal/cli/
+          go test -count=1 -run '^$' -tags e2etest ./internal/e2e/...
+      - name: Verify the module cache is complete without a proxy
+        env:
+          GOFLAGS: -mod=mod
+          GOPROXY: "off"
+        run: |
+          go list -m all > /dev/null
+          go list -deps -test ./... > /dev/null
+      - name: Test without network
+        env:
+          GOFLAGS: -mod=mod
+          GOPROXY: "off"
+          GOTOOLCHAIN: local
+        # Each unshare gets a fresh network namespace containing only a
+        # loopback interface (brought up); there is no route off the host.
+        run: |
+          offline() { unshare -rn sh -c 'ip link set lo up && exec "$@"' offline "$@"; }
+          offline sh -c '! getent ahosts proxy.golang.org'
+          offline go test -count=1 ./internal/cli/
+          offline go test -count=1 -tags e2etest ./internal/e2e/...
+
+  # Benchmarks are informational: perf gating (P1-P4, SPEC.md §8.9) is done
+  # manually on the reference machine, so failures here do not fail CI.
+  bench:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go test -tags acceptance -run '^$' -bench . -benchtime 1x ./internal/acceptance/
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -28,6 +107,7 @@ jobs:
       - uses: golangci/golangci-lint-action@v8
         with:
           version: latest
+
   fuzz:
     runs-on: ubuntu-latest
     steps:

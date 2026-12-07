@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "name": "torn_transfer",
+  "description": "BUG: Transfer writes bal_a (debit) and bal_b (credit) as two separate durable writes with no journal or recovery; a crash between them (a partial write cut after the debit) leaves 1 unit missing.",
+  "types": {
+    "Bal": "int[0..Total]"
+  },
+  "constants": {
+    "Total": 2
+  },
+  "globals": [
+    {
+      "name": "bal_a",
+      "type": "Bal",
+      "durability": "durable",
+      "init": 2,
+      "refs": [
+        "SPEC.md:5-7"
+      ]
+    },
+    {
+      "name": "bal_b",
+      "type": "Bal",
+      "durability": "durable",
+      "init": 0,
+      "refs": [
+        "SPEC.md:5-7"
+      ]
+    }
+  ],
+  "actors": [
+    {
+      "name": "teller",
+      "count": 1,
+      "refs": [
+        "SPEC.md:5"
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "name": "Transfer",
+      "actor": "teller",
+      "guard": "bal_a >= 1",
+      "effect": "bal_a = bal_a - 1          # durable write 1 (debit)\nbal_b = bal_b + 1          # durable write 2 (credit)",
+      "atomic": false,
+      "refs": [
+        "SPEC.md:11-14"
+      ]
+    }
+  ],
+  "invariants": [
+    {
+      "name": "Conservation",
+      "expr": "bal_a + bal_b == Total",
+      "refs": [
+        "SPEC.md:26-28"
+      ]
+    }
+  ],
+  "terminal": "bal_a == 0",
+  "faults": {
+    "crash_restart": {
+      "actors": [
+        "teller"
+      ],
+      "max_per_run": 2,
+      "refs": [
+        "SPEC.md:32-33"
+      ]
+    },
+    "partial_write": {
+      "enabled": true,
+      "refs": [
+        "SPEC.md:32-33"
+      ]
+    },
+    "global_crash": {
+      "enabled": false,
+      "max_per_run": 0,
+      "refs": [
+        "SPEC.md:34-35"
+      ]
+    },
+    "messages": {
+      "drop": true,
+      "duplicate": true,
+      "reorder": true,
+      "max_per_run": 4
+    }
+  }
+}

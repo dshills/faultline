@@ -21,7 +21,15 @@ func (a *App) statusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Report extraction, freeze, and staleness state",
-		Args:  cobra.NoArgs,
+		Long: `Report whether twin.yaml exists and validates, whether the generated
+package exists, and the freeze state: not_frozen, fresh, or stale (twin
+changed, generated code edited, or documents changed).
+
+A stale or missing lock is only reported. With --strict, status exits 5
+unless the lock is fresh, document drift included.`,
+		Example: `  faultline status
+  faultline status --strict --format json`,
+		Args: cobra.NoArgs,
 	}
 	cmd.Flags().BoolVar(&strict, "strict", false, "exit 5 unless the lock is fresh (document drift included)")
 	cmd.RunE = a.run(func(*cobra.Command, []string) error { return a.status(strict) })

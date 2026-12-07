@@ -25,7 +25,26 @@ import (
 )
 
 func (a *App) runCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "run", Short: "Compile if needed and explore the twin", Args: cobra.NoArgs}
+	cmd := &cobra.Command{
+		Use:   "run",
+		Short: "Compile if needed and explore the twin",
+		Long: `Compile the twin if needed, replay the counterexample corpus
+(.faultline/corpus), then explore with random, swarm, or exhaustive search
+and fault injection. Violations are shrunk (unless --no-shrink), printed
+with spec references, and saved to .faultline/corpus/<id>.trace.json.
+
+Offline and deterministic: the same IR, seed, and flags (other than
+--workers and --timeout) give the same report, unless --timeout cuts the
+run short. The seed is always printed.
+
+Exits 0 when no violation is found, 1 on an invariant violation, deadlock,
+or failing corpus trace, 4 on a model or build error.`,
+		Example: `  faultline run
+  faultline run --seed 1 --runs 200000 --depth 40
+  faultline run --mode exhaustive --max-states 500000
+  faultline run --faults none --stop-after 0 --format json --out report.json`,
+		Args: cobra.NoArgs,
+	}
 	exploreFlags(cmd)
 	cmd.RunE = a.run(func(cmd *cobra.Command, _ []string) error {
 		o, err := a.exploreOptions(cmd)

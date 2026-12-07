@@ -19,7 +19,24 @@ import (
 
 func (a *App) freezeCmd() *cobra.Command {
 	var acceptDrift bool
-	cmd := &cobra.Command{Use: "freeze", Short: "Record the passing twin as the conformance oracle", Args: cobra.NoArgs}
+	cmd := &cobra.Command{
+		Use:   "freeze",
+		Short: "Record the passing twin as the conformance oracle",
+		Long: `Write .faultline/faultline.lock, recording the current twin as the oracle
+for conform. All preconditions must hold, otherwise freeze exits 5 and names
+the failing one:
+
+  1. twin.yaml validates with no errors.
+  2. The last run passed for the current IR with at least freeze.min_runs
+     runs (random or swarm), or a complete exhaustive run.
+  3. The generated twin file matches what codegen produces now (not hand
+     edited) and is the source that last run was built from.
+  4. The spec and plan match the hashes in twin.yaml sources
+     (--accept-drift overrides this and records accepted_drift: true).`,
+		Example: `  faultline run --runs 100000 && faultline freeze
+  faultline freeze --accept-drift`,
+		Args: cobra.NoArgs,
+	}
 	cmd.Flags().BoolVar(&acceptDrift, "accept-drift", false, "freeze even if the spec or plan changed since extraction")
 	cmd.RunE = a.run(func(*cobra.Command, []string) error { return a.freeze(acceptDrift) })
 	return cmd

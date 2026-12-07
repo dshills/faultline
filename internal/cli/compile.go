@@ -27,7 +27,15 @@ func (a *App) compileCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "compile",
 		Short: "Validate, generate Go, and build the harness",
-		Args:  cobra.NoArgs,
+		Long: `Validate twin.yaml, generate the Go twin package (codegen.package_dir,
+default internal/faultlinetwin), and build the exploration harness with the
+local Go toolchain (or $FAULTLINE_GO). twinrt is embedded, so the build
+needs no network. Built binaries are cached under .faultline/cache.
+
+Exits 4 on a validation error, codegen failure, or build failure.`,
+		Example: `  faultline compile
+  faultline compile --format json`,
+		Args: cobra.NoArgs,
 		RunE: a.run(func(cmd *cobra.Command, _ []string) error {
 			c, err := a.compile(cmd.Context())
 			if err != nil {

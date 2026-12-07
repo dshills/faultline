@@ -21,8 +21,15 @@ func (a *App) explainCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "explain <name>",
 		Short: "Show an IR element with its spec and plan references",
-		Args:  cobra.ExactArgs(1),
-		RunE:  a.run(func(_ *cobra.Command, args []string) error { return a.explain(args[0]) }),
+		Long: `Print an IR element and the spec/plan lines its refs point to. <name> is
+an action, invariant, global, actor, channel, type, constant, or actor
+state variable (bare var or qualified actor.var). A name matching several
+elements is a usage error that lists the candidates.`,
+		Example: `  faultline explain Pay
+  faultline explain NoShipWithoutPayment
+  faultline explain server.wal`,
+		Args: cobra.ExactArgs(1),
+		RunE: a.run(func(_ *cobra.Command, args []string) error { return a.explain(args[0]) }),
 	}
 }
 

@@ -27,7 +27,33 @@ import (
 )
 
 func (a *App) conformCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "conform", Short: "Differential-test an implementation against the frozen twin", Args: cobra.NoArgs}
+	cmd := &cobra.Command{
+		Use:   "conform",
+		Short: "Differential-test an implementation against the frozen twin",
+		Long: `Drive the real implementation through an adapter and compare its return
+values and observable state with the frozen twin, step by step. Corpus
+traces are replayed first, then --runs random traces from --seed.
+
+Exactly one adapter is required:
+  --cmd "<command>"     subprocess adapter speaking the JSONL protocol
+                        (conformance/protocol.schema.json); split with POSIX
+                        shell-word rules, no shell is invoked
+  --go-test <pattern>   runs go test -json -run <pattern> ./... in the project
+                        root; the test calls conformance.Run with a Go adapter
+                        (--runs, --depth, --seed, --step-timeout are ignored;
+                        set conformance.Options in the test instead)
+
+Requires a fresh .faultline/faultline.lock (see freeze): no lock, or a
+changed twin or generated file, exits 5. Spec or plan drift since freeze is
+only a warning unless --strict is given.
+
+Exits 1 on divergence, adapter error, or twin failure; 7 when go test fails
+for a reason other than a conformance result.`,
+		Example: `  faultline conform --cmd ./bin/adapter
+  faultline conform --cmd "python3 adapter.py" --runs 500 --seed 7 --step-timeout 10s
+  faultline conform --go-test TestConformance`,
+		Args: cobra.NoArgs,
+	}
 	f := cmd.Flags()
 	f.String("cmd", "", "subprocess adapter command")
 	f.String("go-test", "", "run go test -run <pattern> with the Go adapter")
