@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dshills/faultline/schemas/report.schema.json",
+  "title": "Faultline report",
+  "description": "The --format json report of faultline run, check, replay, shrink and conform (SPEC.md §15.2). Events use the trace file event form (trace.schema.json).",
+  "type": "object",
+  "required": ["faultline_version", "command", "twin", "result", "violations", "warnings", "exit_code"],
+  "properties": {
+    "faultline_version": {"type": "string", "minLength": 1},
+    "command": {"enum": ["run", "check", "replay", "shrink", "conform"]},
+    "twin": {
+      "type": "object",
+      "required": ["name", "ir_sha256"],
+      "properties": {
+        "name": {"type": "string"},
+        "ir_sha256": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "config": {"$ref": "#/$defs/config"},
+    "result": {
+      "enum": ["pass", "fail", "budget_exhausted", "incomplete", "error", "interrupted"]
+    },
+    "complete": {"type": "boolean"},
+    "stop_reason": {"type": "string"},
+    "stats": {"$ref": "#/$defs/stats"},
+    "coverage": {"$ref": "#/$defs/coverage"},
+    "violations": {"type": "array", "items": {"$ref": "#/$defs/violation"}},
+    "corpus": {"type": "array", "items": {"$ref": "#/$defs/corpus_entry"}},
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "error": {"type": "string"},
+    "exit_code": {"type": "integer", "minimum": 0, "maximum": 8}
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "config": {
+      "type": "object",
+      "properties": {
+        "mode": {"enum": ["random", "swarm", "exhaustive"]},
+        "seed": {"type": "integer", "minimum": 0},
+        "runs": {"type": "integer", "minimum": 0},
+        "depth": {"type": "integer", "minimum": 0},
+        "workers": {"type": "integer", "minimum": 0},
+        "faults": {"type": ["array", "null"], "items": {"type": "string"}},
+        "fault_rate": {"type": "number", "minimum": 0, "maximum": 1},
+        "stop_after": {"type": "integer", "minimum": 0},
+        "max_states": {"type": "integer", "minimum": 0},
+        "timeout_ms": {"type": "integer", "minimum": 0}
+      }
+    },
+    "stats": {
+      "type": "object",
+      "properties": {
+        "runs_completed": {"type": "integer", "minimum": 0},
+        "states_checked": {"type": "integer", "minimum": 0},
+        "masked_ends": {"type": "integer", "minimum": 0},
+        "levels_completed": {"type": "integer", "minimum": 0},
+        "duration_ms": {"type": "integer", "minimum": 0},
+        "runs_per_sec": {"type": "integer", "minimum": 0},
+        "states_per_sec": {"type": "integer", "minimum": 0}
+      }
+    },
+    "count": {
+      "type": "object",
+      "required": ["enabled", "fired"],
+      "properties": {
+        "enabled": {"type": "integer", "minimum": 0},
+        "fired": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "actions": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}},
+        "faults": {"type": "object", "additionalProperties": {"$ref": "#/$defs/count"}},
+        "invariants": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["checked"],
+            "properties": {"checked": {"type": "integer", "minimum": 0}},
+            "additionalProperties": false
+          }
+        },
+        "unreached": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "change": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "before": true,
+        "after": true
+      },
+      "additionalProperties": false
+    },
+    "step": {
+      "type": "object",
+      "required": ["index", "event", "diff"],
+      "properties": {
+        "index": {"type": "integer", "minimum": 1},
+        "event": {"$ref": "trace.schema.json#/$defs/event"},
+        "diff": {"type": "array", "items": {"$ref": "#/$defs/change"}}
+      },
+      "additionalProperties": false
+    },
+    "violation": {
+      "type": "object",
+      "required": ["invariant", "kind", "original_length", "length", "minimal", "steps", "refs"],
+      "properties": {
+        "invariant": {"type": "string", "minLength": 1},
+        "kind": {"enum": ["invariant", "deadlock", "model_error", "fail"]},
+        "run": {"type": "integer", "minimum": 0},
+        "seed": {"type": "integer", "minimum": 0},
+        "original_length": {"type": "integer", "minimum": 0},
+        "length": {"type": "integer", "minimum": 0},
+        "minimal": {"type": "boolean"},
+        "trace_file": {"type": "string"},
+        "steps": {"type": "array", "items": {"$ref": "#/$defs/step"}},
+        "refs": {"type": "array", "items": {"type": "string"}},
+        "details": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    },
+    "corpus_entry": {
+      "type": "object",
+      "required": ["id", "disposition"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "disposition": {"enum": ["pass", "fail", "obsolete", "unsupported"]},
+        "violations": {"type": "array", "items": {"type": "string"}},
+        "detail": {"type": "string"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

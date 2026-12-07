@@ -13,3 +13,9 @@ var IR []byte
 //
 //go:embed trace.schema.json
 var Trace []byte
+
+// Report is the JSON report schema (report.schema.json). It references
+// trace.schema.json for events.
+//
+//go:embed report.schema.json
+var Report []byte
