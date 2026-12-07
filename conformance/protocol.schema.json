@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dshills/faultline/conformance/protocol.schema.json",
+  "title": "Faultline subprocess adapter protocol, version 1",
+  "description": "One JSON object per line. Faultline writes requests to the adapter's stdin and reads responses from its stdout, one request at a time; each response carries its request's id. The first request is always hello. SPEC.md section 12.3 is normative where it differs from this schema.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" }
+  ],
+  "$defs": {
+    "id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Request id, increasing from 1 within a session."
+    },
+    "instance": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*#[0-9]+$",
+      "description": "Instance reference actor#index."
+    },
+    "eventType": {
+      "enum": ["action", "crash", "restart", "partial", "global_crash", "drop", "duplicate", "reorder", "guard_error"]
+    },
+    "value": {
+      "description": "A model value in the trace-file JSON encoding (SPEC.md section 15.3): bool, number, enum member string, ref as \"actor#i\" or null, record object, set/sequence array, map as array of [key, value] pairs, opt as null or {\"some\": value}."
+    },
+    "event": {
+      "type": "object",
+      "description": "An event in the trace-file encoding (SPEC.md section 15.3), without choices: the implementation makes its own internal choices.",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "action" },
+        "instance": { "$ref": "#/$defs/instance" },
+        "action": { "type": "string" },
+        "params": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/value" }
+        },
+        "message": {
+          "type": "object",
+          "required": ["channel", "sender", "dest", "position"],
+          "properties": {
+            "channel": { "type": "string" },
+            "sender": { "$ref": "#/$defs/instance" },
+            "dest": { "$ref": "#/$defs/instance" },
+            "position": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "request": {
+      "type": "object",
+      "required": ["id", "op"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "op": { "enum": ["hello", "reset", "apply", "crash", "restart", "global_crash", "observe"] }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "id": true,
+            "op": { "const": "hello" },
+            "protocol": { "const": 1 },
+            "twin": { "type": "string", "description": "Twin name." },
+            "ir_sha256": { "type": "string", "pattern": "^[0-9a-f]+$|^unknown$" }
+          },
+          "required": ["protocol", "twin", "ir_sha256"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "id": true,
+            "op": { "enum": ["reset", "global_crash", "observe"] }
+          },
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "id": true,
+            "op": { "const": "apply" },
+            "event": { "$ref": "#/$defs/event" }
+          },
+          "required": ["event"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "id": true,
+            "op": { "enum": ["crash", "restart"] },
+            "instance": { "$ref": "#/$defs/instance" }
+          },
+          "required": ["instance"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "response": {
+      "type": "object",
+      "required": ["id", "ok"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id", "description": "Must equal the request's id." },
+        "ok": { "type": "boolean" }
+      },
+      "oneOf": [
+        {
+          "description": "Failure: any request may be answered this way.",
+          "properties": {
+            "ok": { "const": false },
+            "error": { "type": "string" }
+          },
+          "required": ["error"]
+        },
+        {
+          "description": "Success. hello: protocol (must be 1) and unsupported; apply: value (null if the action declares no return value); observe: observation (path -> value, paths of the twin's observable projection, SPEC.md section 12.2); others: no further fields.",
+          "properties": {
+            "ok": { "const": true },
+            "protocol": { "const": 1 },
+            "unsupported": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/eventType" },
+              "uniqueItems": true,
+              "description": "Event kinds the adapter cannot perform. In v1 only crash, restart, and global_crash are meaningful; partial and message faults are never generated."
+            },
+            "value": { "$ref": "#/$defs/value" },
+            "observation": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/value" }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

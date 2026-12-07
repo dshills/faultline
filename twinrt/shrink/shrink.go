@@ -25,7 +25,21 @@ type Options struct {
 	// Abort, if non-nil, stops shrinking early (the best trace so far is
 	// returned with Minimal false).
 	Abort *twinrt.AbortFlag
+	// Oracle, if non-nil, replaces twin replay as the test of whether a
+	// candidate event list reproduces the failure being shrunk; conformance
+	// uses it to shrink divergences against the implementation (§12.4).
+	// See Oracle. When it is set, the input trace's events are used as
+	// given (no normalizing replay) and t.Violation is not consulted.
+	Oracle Oracle
 }
+
+// Oracle decides whether candidate events reproduce the failure being
+// shrunk. It returns ok == false if the candidate is invalid or does not
+// reproduce; otherwise n is the length of the reproducing prefix, i.e. the
+// number of events up to and including the step where the failure is first
+// observed (0 < n <= len(events)). A non-nil error (other than
+// twinrt.ErrAborted) stops the session, and Shrink returns it.
+type Oracle func(events []twinrt.Event) (n int, ok bool, err error)
 
 // Result is the outcome of Shrink.
 type Result struct {
@@ -62,6 +76,17 @@ func Shrink(m twinrt.Model, t twinrt.Trace, opts Options) (Result, error) {
 		s.max = DefaultMaxReplays
 	}
 	res := Result{OriginalLen: len(t.Events)}
+	if opts.Oracle != nil {
+		n, ok, err := opts.Oracle(t.Events)
+		s.replays++
+		if err != nil {
+			return res, err
+		}
+		if !ok || n <= 0 || n > len(t.Events) {
+			return res, ErrNotReproducing
+		}
+		return s.run(t, slices.Clone(t.Events[:n]), res)
+	}
 	// Normalize: replay once with steps to obtain the model's own decoded
 	// copies of every event (raw trace choices become typed values) and to
 	// truncate at the first reproduction.
@@ -77,7 +102,12 @@ func Shrink(m twinrt.Model, t twinrt.Trace, opts Options) (Result, error) {
 	for i := 0; i < r.Applied; i++ {
 		cur[i] = r.Steps[i].Event
 	}
+	return s.run(t, cur, res)
+}
 
+// run is the shrink loop over the normalized events cur.
+func (s *shrinker) run(t twinrt.Trace, cur []twinrt.Event, res Result) (Result, error) {
+	opts := s.opts
 	minimal := false
 	for !s.exhausted() {
 		before := key(cur)
@@ -122,6 +152,9 @@ func (s *shrinker) test(es []twinrt.Event) int {
 	if s.exhausted() {
 		return 0
 	}
+	if s.opts.Oracle != nil {
+		return s.testOracle(k, es)
+	}
 	t := s.base
 	t.Events = es
 	r, err := twinrt.Replay(s.m, t, twinrt.ReplayOptions{Abort: s.opts.Abort})
@@ -136,6 +169,26 @@ func (s *shrinker) test(es []twinrt.Event) int {
 		if n == 0 && len(es) > 0 {
 			n = -1 // reproduces with the empty trace
 		}
+	}
+	s.cache[k] = n
+	return n
+}
+
+// testOracle is test with Options.Oracle as the reproduction check.
+func (s *shrinker) testOracle(k string, es []twinrt.Event) int {
+	n, ok, err := s.opts.Oracle(es)
+	s.replays++
+	if err != nil {
+		if !errors.Is(err, twinrt.ErrAborted) {
+			s.err = err
+		}
+		return 0
+	}
+	switch {
+	case !ok || n < 0 || n > len(es):
+		n = 0
+	case n == 0 && len(es) > 0:
+		n = -1
 	}
 	s.cache[k] = n
 	return n
