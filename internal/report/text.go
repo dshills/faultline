@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // TextOptions controls the text renderer.
@@ -121,12 +122,15 @@ func writeViolation(b *strings.Builder, r Report, v Violation, ctx string, paint
 			changes = append(changes, fmt.Sprintf("%s: %s → %s", c.Path, ValueText(c.Before), ValueText(c.After)))
 		}
 		first := ""
-		if len(changes) > 0 {
-			first = changes[0]
+		rest := changes
+		// An event wider than its column gets a line of its own, and its
+		// changes start on the next line, aligned with the column.
+		if len(changes) > 0 && utf8.RuneCountInString(ev) < eventColWidth {
+			first, rest = changes[0], changes[1:]
 		}
 		line := fmt.Sprintf("  %-3d%-*s%s", s.Index, eventColWidth, ev, first)
 		b.WriteString(strings.TrimRight(line, " ") + "\n")
-		for _, c := range changes[min(1, len(changes)):] {
+		for _, c := range rest {
 			fmt.Fprintf(b, "%s%s\n", strings.Repeat(" ", 5+eventColWidth), c)
 		}
 	}
