@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/dshills/faultline/internal/exitcode"
 )
@@ -34,6 +35,9 @@ type Current struct {
 	LockPath      string
 	IRSHA256      string // "" if twin.yaml is missing or unreadable
 	GeneratedPath string
+	// Root resolves relative document paths recorded in the lock (they are
+	// relative to the project root); "" uses the working directory.
+	Root string
 }
 
 // Evaluate computes the §11.3 status. Document hashes are compared against
@@ -58,7 +62,11 @@ func Evaluate(c Current) (Status, error) {
 		docs = append(docs, *l.Plan)
 	}
 	for _, d := range docs {
-		b, err := os.ReadFile(d.Path)
+		p := d.Path
+		if c.Root != "" && !filepath.IsAbs(p) {
+			p = filepath.Join(c.Root, filepath.FromSlash(p))
+		}
+		b, err := os.ReadFile(p)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return Status{}, exitcode.Wrap(exitcode.IO, fmt.Errorf("read %s: %w", d.Path, err))
 		}

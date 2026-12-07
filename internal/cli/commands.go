@@ -135,13 +135,6 @@ func (a *App) freezeCmd() *cobra.Command {
 	return cmd
 }
 
-func (a *App) statusCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "status", Short: "Report extraction, freeze, and staleness state", Args: cobra.NoArgs}
-	cmd.Flags().Bool("strict", false, "treat document drift as stale")
-	cmd.RunE = a.notImplemented("status")
-	return cmd
-}
-
 func (a *App) conformCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "conform", Short: "Differential-test an implementation against the frozen twin", Args: cobra.NoArgs}
 	f := cmd.Flags()
@@ -154,10 +147,6 @@ func (a *App) conformCmd() *cobra.Command {
 	f.Uint64("seed", 0, "master seed (default random)")
 	cmd.RunE = a.notImplemented("conform")
 	return cmd
-}
-
-func (a *App) explainCmd() *cobra.Command {
-	return &cobra.Command{Use: "explain <name>", Short: "Show an IR element with its spec and plan references", Args: cobra.ExactArgs(1), RunE: a.notImplemented("explain")}
 }
 
 func exploreFlags(cmd *cobra.Command) {
