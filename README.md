@@ -149,3 +149,7 @@ SPEC.md ─► extract (LLM) ─► twin.yaml ─► compile ─► explore with
 4. **Freeze and conform:** a passing twin is locked, then used to test your
    implementation event by event.
 
+
+## License
+
+Faultline is released under the [MIT License](LICENSE).
