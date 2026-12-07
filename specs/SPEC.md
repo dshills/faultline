@@ -281,7 +281,7 @@ Named types are declared under `types:` and referenced by name:
 types:
   Status: enum{pending, paid, shipped, cancelled}
   OrderID: int[0..2]
-  Order: record{status: Status, amount: int[0..3]}
+  Order: "record{status: Status, amount: int[0..3]}"
 ```
 
 #### 6.3.1 Zero Values
@@ -364,7 +364,7 @@ channels:
   - name: requests
     from: client
     to: server
-    message: record{op: enum{pay, ship}, id: OrderID, reply_to: ref<client>}
+    message: "record{op: enum{pay, ship}, id: OrderID, reply_to: ref<client>}"
     capacity: 4                  # 1..16 messages per destination instance; see "Capacity" below
     ordering: fifo               # fifo | unordered
     refs: ["SPEC.md:80-88"]
