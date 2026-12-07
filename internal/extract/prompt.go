@@ -14,7 +14,7 @@ import (
 // PromptVersion identifies the prompt text; it is part of the cache key
 // (§14.5). Bump it whenever anything under prompt/ or the assembly below
 // changes.
-const PromptVersion = "2"
+const PromptVersion = "3"
 
 //go:embed prompt/*.md
 var promptFS embed.FS

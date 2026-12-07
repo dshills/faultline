@@ -203,14 +203,29 @@ func (a *App) run(fn func(cmd *cobra.Command, args []string) error) func(*cobra.
 
 // Main is the process entry point used by cmd/faultline.
 func Main() int {
-	env := config.OSEnv()
-	if _, ok := os.LookupEnv("NO_COLOR"); ok {
-		env["NO_COLOR"] = "1"
-	}
-	app := NewApp(os.Stdout, os.Stderr, env)
+	app := NewApp(os.Stdout, os.Stderr, processEnv(os.LookupEnv))
 	err := app.Execute(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "faultline:", err)
 	}
 	return exitcode.FromError(err)
+}
+
+// processEnv collects the variables the CLI reads: the FAULTLINE_*
+// settings, NO_COLOR, and every provider's API key (§13). Commands look
+// variables up in App.Env only, so a key missing here is invisible to
+// extraction.
+func processEnv(lookup func(string) (string, bool)) config.Env {
+	env := config.OSEnv()
+	if _, ok := lookup("NO_COLOR"); ok {
+		env["NO_COLOR"] = "1"
+	}
+	for _, p := range llm.Providers {
+		if k, ok := llm.APIKeyEnv(p); ok {
+			if v, ok := lookup(k); ok {
+				env[k] = v
+			}
+		}
+	}
+	return env
 }

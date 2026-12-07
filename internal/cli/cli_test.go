@@ -9,6 +9,7 @@ import (
 
 	"github.com/dshills/faultline/internal/config"
 	"github.com/dshills/faultline/internal/exitcode"
+	"github.com/dshills/faultline/internal/llm"
 )
 
 func runCLI(t *testing.T, env config.Env, args ...string) (string, string, int, *App) {
@@ -178,5 +179,30 @@ func TestCompileWithoutTwinIsUsage(t *testing.T) {
 	_, e, code, _ := runCLI(t, nil, "--dir", dir, "compile")
 	if code != exitcode.Usage || !strings.Contains(e, "twin.yaml") {
 		t.Fatalf("%d %q", code, e)
+	}
+}
+
+// TestProcessEnvIncludesAPIKeys guards against the real binary dropping
+// provider keys: commands read keys from App.Env only.
+func TestProcessEnvIncludesAPIKeys(t *testing.T) {
+	vars := map[string]string{"NO_COLOR": ""}
+	for _, p := range llm.Providers {
+		k, ok := llm.APIKeyEnv(p)
+		if !ok {
+			t.Fatalf("no key variable for provider %s", p)
+		}
+		vars[k] = "key-for-" + p
+	}
+	env := processEnv(func(k string) (string, bool) { v, ok := vars[k]; return v, ok })
+	for k, v := range vars {
+		if k == "NO_COLOR" {
+			continue
+		}
+		if env[k] != v {
+			t.Errorf("processEnv()[%s] = %q, want %q", k, env[k], v)
+		}
+	}
+	if env["NO_COLOR"] != "1" {
+		t.Errorf("NO_COLOR not propagated")
 	}
 }

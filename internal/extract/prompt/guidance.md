@@ -38,6 +38,14 @@ the reference below, written as JSON).
   the guarantee an invariant, so the checker can test the mechanism that
   provides it. When you disable a fault, add `refs` to that fault entry
   pointing at the statement.
+- Decide how a run legitimately ends. When the documents describe a final
+  state in which no further action is possible (an order shipped, every
+  request processed, a protocol finished), set the top-level `terminal`
+  expression to true exactly in those states. A state in which no event is
+  enabled and `terminal` is false is reported as `Deadlock`, so a missing
+  `terminal` turns every normal completion into a false violation. Leave
+  `terminal` out only when the system never stops (some action is always
+  enabled).
 - Record every assumption you make that the documents do not state in the
   top-level `assumptions` list, as `{text, refs}`.
 - Expressions and statements must use only the language described in

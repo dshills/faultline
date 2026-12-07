@@ -1,11 +1,16 @@
 // Package anthropic is a thin net/http client for the Anthropic Messages API.
-// Structured output is obtained by forcing a single tool call whose
-// input_schema is the requested JSON Schema; the tool input is the result.
+// Structured output uses output_config.format (json_schema): the response's
+// text is the JSON result. Forced tool use is not used: current models
+// reject tool_choice "tool"/"any". If the API rejects the schema for
+// structured outputs (HTTP 400 naming output_config or the schema), the
+// client retries once without it, asking for JSON in the prompt instead;
+// local validation is authoritative either way.
 package anthropic
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -49,35 +54,34 @@ type message struct {
 	Content string `json:"content"`
 }
 
-type tool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	InputSchema json.RawMessage `json:"input_schema"`
+type jsonFormat struct {
+	Type   string          `json:"type"`
+	Schema json.RawMessage `json:"schema"`
 }
 
-type toolChoice struct {
-	Type string `json:"type"`
-	Name string `json:"name"`
+type outputConfig struct {
+	Format jsonFormat `json:"format"`
 }
 
 type messagesRequest struct {
-	Model      string     `json:"model"`
-	MaxTokens  int        `json:"max_tokens"`
-	System     string     `json:"system,omitempty"`
-	Messages   []message  `json:"messages"`
-	Tools      []tool     `json:"tools"`
-	ToolChoice toolChoice `json:"tool_choice"`
+	Model        string        `json:"model"`
+	MaxTokens    int           `json:"max_tokens"`
+	System       string        `json:"system,omitempty"`
+	Messages     []message     `json:"messages"`
+	OutputConfig *outputConfig `json:"output_config,omitempty"`
 }
 
 type messagesResponse struct {
 	Content []struct {
-		Type  string          `json:"type"`
-		Name  string          `json:"name"`
-		Input json.RawMessage `json:"input"`
-		Text  string          `json:"text"`
+		Type string `json:"type"`
+		Text string `json:"text"`
 	} `json:"content"`
-	StopReason string `json:"stop_reason"`
-	Usage      struct {
+	StopReason  string `json:"stop_reason"`
+	StopDetails *struct {
+		Category    string `json:"category"`
+		Explanation string `json:"explanation"`
+	} `json:"stop_details"`
+	Usage struct {
 		InputTokens  int `json:"input_tokens"`
 		OutputTokens int `json:"output_tokens"`
 	} `json:"usage"`
@@ -88,7 +92,20 @@ func (c *Client) Generate(ctx context.Context, req core.Request) (core.Response,
 	if err := core.ValidateRequest(req); err != nil {
 		return core.Response{}, fmt.Errorf("%s: %w", Name, err)
 	}
-	name := core.SchemaName(req)
+	resp, err := c.call(ctx, req, true)
+	if err == nil || !structuredOutputRejected(err) {
+		return resp, err
+	}
+	resp, err = c.call(ctx, req, false)
+	if err != nil {
+		return core.Response{}, fmt.Errorf("%s: retry without output_config: %w", Name, err)
+	}
+	return resp, nil
+}
+
+// call sends one request, with structured output or with the schema in the
+// prompt.
+func (c *Client) call(ctx context.Context, req core.Request, structured bool) (core.Response, error) {
 	maxTokens := req.MaxTokens
 	if maxTokens == 0 {
 		maxTokens = DefaultMaxTokens
@@ -98,12 +115,11 @@ func (c *Client) Generate(ctx context.Context, req core.Request) (core.Response,
 		MaxTokens: maxTokens,
 		System:    req.System,
 		Messages:  []message{{Role: "user", Content: req.User}},
-		Tools: []tool{{
-			Name:        name,
-			Description: "Return the result as a JSON object matching the input schema.",
-			InputSchema: req.JSONSchema,
-		}},
-		ToolChoice: toolChoice{Type: "tool", Name: name},
+	}
+	if structured {
+		body.OutputConfig = &outputConfig{Format: jsonFormat{Type: "json_schema", Schema: req.JSONSchema}}
+	} else {
+		body.Messages[0].Content = core.SchemaInstruction(req)
 	}
 	h := http.Header{}
 	h.Set("x-api-key", c.apiKey)
@@ -117,20 +133,43 @@ func (c *Client) Generate(ctx context.Context, req core.Request) (core.Response,
 	if err := json.Unmarshal(data, &mr); err != nil {
 		return core.Response{}, fmt.Errorf("%s: %w: decoding response: %w", Name, core.ErrInvalidResponse, err)
 	}
-	if mr.StopReason == "max_tokens" {
+	switch mr.StopReason {
+	case "max_tokens":
 		return core.Response{}, fmt.Errorf("%s: %w: output truncated at the token limit", Name, core.ErrInvalidResponse)
+	case "refusal":
+		why := "the model declined the request"
+		if d := mr.StopDetails; d != nil && (d.Category != "" || d.Explanation != "") {
+			why = strings.TrimSpace(fmt.Sprintf("the model declined the request (%s) %s", d.Category, d.Explanation))
+		}
+		return core.Response{}, fmt.Errorf("%s: %w: %s", Name, core.ErrInvalidResponse, why)
 	}
+	// Thinking blocks precede the answer; the JSON is in the text blocks.
+	var text strings.Builder
 	for _, blk := range mr.Content {
-		if blk.Type != "tool_use" || blk.Name != name {
-			continue
+		if blk.Type == "text" {
+			text.WriteString(blk.Text)
 		}
-		text, err := core.ExtractJSON(string(blk.Input))
-		if err != nil {
-			return core.Response{}, fmt.Errorf("%s: tool input: %w", Name, err)
-		}
-		return core.Response{Text: text, InputTokens: mr.Usage.InputTokens, OutputTokens: mr.Usage.OutputTokens}, nil
 	}
-	return core.Response{}, fmt.Errorf("%s: %w: no %q tool_use block in response", Name, core.ErrInvalidResponse, name)
+	if strings.TrimSpace(text.String()) == "" {
+		return core.Response{}, fmt.Errorf("%s: %w: no text in response", Name, core.ErrInvalidResponse)
+	}
+	out, err := core.ExtractJSON(text.String())
+	if err != nil {
+		return core.Response{}, fmt.Errorf("%s: %w", Name, err)
+	}
+	return core.Response{Text: out, InputTokens: mr.Usage.InputTokens, OutputTokens: mr.Usage.OutputTokens}, nil
+}
+
+// structuredOutputRejected reports whether err is a 400 about the
+// structured-output request (an unsupported schema feature, or a model
+// without structured outputs).
+func structuredOutputRejected(err error) bool {
+	var apiErr *core.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	m := strings.ToLower(apiErr.Message)
+	return strings.Contains(m, "output_config") || strings.Contains(m, "json_schema") || strings.Contains(m, "schema")
 }
 
 var _ core.Provider = (*Client)(nil)

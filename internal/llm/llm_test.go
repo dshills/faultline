@@ -54,7 +54,7 @@ type providerCase struct {
 
 var providerCases = []providerCase{
 	{"anthropic", "ANTHROPIC_API_KEY", "/v1/messages", "x-api-key", "",
-		`{"content":[{"type":"tool_use","name":"twin_ir","input":{"name":"a"}}],"stop_reason":"tool_use"}`},
+		`{"content":[{"type":"text","text":"{\"name\":\"a\"}"}],"stop_reason":"end_turn"}`},
 	{"openai", "OPENAI_API_KEY", "/v1/chat/completions", "Authorization", "Bearer ",
 		`{"choices":[{"message":{"content":"{\"name\":\"a\"}"},"finish_reason":"stop"}]}`},
 	{"gemini", "GEMINI_API_KEY", "/v1beta/models/m-1:generateContent", "x-goog-api-key", "",
