@@ -69,9 +69,10 @@ jobs:
         env:
           GOFLAGS: -mod=mod
           GOPROXY: "off"
-        run: |
-          go list -m all > /dev/null
-          go list -deps -test ./... > /dev/null
+        # Everything the tests compile must resolve from the cache. (`go list
+        # -m all` is deliberately not used: it wants metadata for every module
+        # in the graph, including ones no package imports.)
+        run: go list -deps -test ./... > /dev/null
       - name: Test without network
         env:
           GOFLAGS: -mod=mod

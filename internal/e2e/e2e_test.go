@@ -57,7 +57,10 @@ func runMain(m *testing.M) int {
 	}
 	cmd := exec.Command("go", "build", "-tags", "e2etest", "-o", binary, "./cmd/faultline")
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOWORK=off")
+	// Building the binary under test may download its dependencies; the
+	// offline guarantee covers the harness builds faultline itself runs,
+	// which force GOPROXY=off on their own.
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "build faultline: %v\n%s", err, out)
 		return 1
