@@ -89,57 +89,6 @@ func llmFlags(cmd *cobra.Command) {
 	cmd.Flags().String("model", "", "LLM model")
 }
 
-func (a *App) compileCmd() *cobra.Command {
-	return &cobra.Command{Use: "compile", Short: "Validate, generate Go, and build the harness", Args: cobra.NoArgs, RunE: a.notImplemented("compile")}
-}
-
-func (a *App) runCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "run", Short: "Compile if needed and explore the twin", Args: cobra.NoArgs}
-	exploreFlags(cmd)
-	cmd.RunE = a.notImplemented("run")
-	return cmd
-}
-
-func (a *App) checkCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "check", Short: "Extract (if twin.yaml is missing), compile, and run", Args: cobra.NoArgs}
-	exploreFlags(cmd)
-	llmFlags(cmd)
-	cmd.RunE = a.notImplemented("check")
-	return cmd
-}
-
-func (a *App) replayCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "replay <trace-file>", Short: "Re-execute a saved trace step by step", Args: cobra.ExactArgs(1)}
-	cmd.Flags().Bool("full", false, "print the complete state after each step")
-	cmd.RunE = a.notImplemented("replay")
-	return cmd
-}
-
-func (a *App) shrinkCmd() *cobra.Command {
-	return &cobra.Command{Use: "shrink <trace-file>", Short: "Re-shrink a saved counterexample", Args: cobra.ExactArgs(1), RunE: a.notImplemented("shrink")}
-}
-
-func (a *App) freezeCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "freeze", Short: "Record the passing twin as the conformance oracle", Args: cobra.NoArgs}
-	cmd.Flags().Bool("accept-drift", false, "freeze even if the spec or plan changed since extraction")
-	cmd.RunE = a.notImplemented("freeze")
-	return cmd
-}
-
-func (a *App) conformCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "conform", Short: "Differential-test an implementation against the frozen twin", Args: cobra.NoArgs}
-	f := cmd.Flags()
-	f.String("cmd", "", "subprocess adapter command")
-	f.String("go-test", "", "run go test -run <pattern> with the Go adapter")
-	f.Bool("strict", false, "fail on spec/plan drift since freeze")
-	f.Duration("step-timeout", 0, "per-request adapter timeout (default from config)")
-	f.Int("runs", 0, "random conformance runs (default from config)")
-	f.Int("depth", 0, "events per conformance run (default from config)")
-	f.Uint64("seed", 0, "master seed (default random)")
-	cmd.RunE = a.notImplemented("conform")
-	return cmd
-}
-
 func exploreFlags(cmd *cobra.Command) {
 	f := cmd.Flags()
 	f.Uint64("seed", 0, "master seed (default random; always printed)")

@@ -167,9 +167,16 @@ func TestSeedFlagPrecedence(t *testing.T) {
 	}
 }
 
-func TestNotImplementedIsInternal(t *testing.T) {
-	_, e, code, _ := runCLI(t, nil, "--dir", t.TempDir(), "compile")
-	if code != exitcode.Internal || !strings.Contains(e, "not implemented") {
+func TestCompileWithoutTwinIsUsage(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "specs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "specs/SPEC.md"), []byte("# spec\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, e, code, _ := runCLI(t, nil, "--dir", dir, "compile")
+	if code != exitcode.Usage || !strings.Contains(e, "twin.yaml") {
 		t.Fatalf("%d %q", code, e)
 	}
 }

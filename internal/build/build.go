@@ -33,6 +33,22 @@ import (
 //go:embed harness_main.go.tmpl
 var harnessTemplate string
 
+// harnessProcFiles are the platform-specific process helpers of the
+// harness main package (process groups for the conform adapter), copied
+// verbatim into the build module.
+var (
+	//go:embed harness_proc_unix.go.tmpl
+	harnessProcUnix string
+	//go:embed harness_proc_other.go.tmpl
+	harnessProcOther string
+)
+
+// harnessSources is every harness file's content, as hashed into the
+// runtime hash.
+func harnessSources() string {
+	return harnessTemplate + "\x00proc_unix.go\x00" + harnessProcUnix + "\x00proc_other.go\x00" + harnessProcOther
+}
+
 // harnessModule is the module path of the generated build module.
 const harnessModule = "faultlineharness"
 
@@ -101,7 +117,7 @@ var (
 // RuntimeHash is a content hash over the embedded twinrt source and the
 // harness template, computed once per process.
 func RuntimeHash() string {
-	runtimeHashOnce.Do(func() { runtimeHash = computeRuntimeHash(harnessTemplate) })
+	runtimeHashOnce.Do(func() { runtimeHash = computeRuntimeHash(harnessSources()) })
 	return runtimeHash
 }
 
@@ -232,6 +248,8 @@ func writeModule(in Input) error {
 		return exitcode.Wrap(exitcode.Internal, fmt.Errorf("render harness main: %w", err))
 	}
 	files["main.go"] = main.Bytes()
+	files["proc_unix.go"] = []byte(harnessProcUnix)
+	files["proc_other.go"] = []byte(harnessProcOther)
 	rt, err := runtimeFiles()
 	if err != nil {
 		return exitcode.Wrap(exitcode.Internal, fmt.Errorf("read embedded twinrt: %w", err))

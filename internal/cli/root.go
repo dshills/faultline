@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,9 @@ type App struct {
 
 	// NewProvider, if set, replaces LLM provider construction (tests).
 	NewProvider func(provider, model string) (llm.Provider, error)
+	// NotifyContext, if set, replaces the SIGINT/SIGTERM context used by
+	// long-running commands (tests simulate an interrupt with it).
+	NotifyContext func(parent context.Context) (context.Context, context.CancelFunc)
 
 	ran bool // a command's RunE started; parse errors happen before this
 }
@@ -178,13 +182,6 @@ func (a *App) run(fn func(cmd *cobra.Command, args []string) error) func(*cobra.
 		a.ran = true
 		return fn(cmd, args)
 	}
-}
-
-// notImplemented is the body of commands whose phase has not landed yet.
-func (a *App) notImplemented(name string) func(*cobra.Command, []string) error {
-	return a.run(func(*cobra.Command, []string) error {
-		return exitcode.Errorf(exitcode.Internal, "internal error: %s: not implemented in this build", name)
-	})
 }
 
 // Main is the process entry point used by cmd/faultline.

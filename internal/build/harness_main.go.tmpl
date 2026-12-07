@@ -3,8 +3,15 @@
 // Exploration harness (SPEC.md §10.2). It reads the options file named by
 // its single argument and writes JSONL to stdout: zero or more
 // {"progress":...} records, then exactly one {"report":...} record. It
-// writes nothing to stderr except Go runtime panics. This protocol is
+// writes nothing to stderr except Go runtime panics and, in conform mode,
+// the adapter's own stderr, which is passed through. This protocol is
 // internal to Faultline and not a supported interface.
+//
+// Modes: explore, replay, shrink, and conform. In conform mode the harness
+// starts the subprocess adapter in its own process group, drives it with
+// twinrt/conform, enforces step timeouts (SIGTERM, then SIGKILL after 1 s),
+// and on SIGTERM/SIGINT stops the adapter the same way and exits 1 with a
+// partial report whose result is "interrupted" (PLAN.md Phase 12).
 package main
 
 import (
@@ -14,11 +21,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/dshills/faultline/twinrt"
+	"github.com/dshills/faultline/twinrt/conform"
 	"github.com/dshills/faultline/twinrt/explore"
 	"github.com/dshills/faultline/twinrt/shrink"
 
@@ -44,10 +56,21 @@ type corpusIn struct {
 	Trace json.RawMessage `json:"trace"`
 }
 
+type conformOpts struct {
+	Argv          []string `json:"argv"`
+	Dir           string   `json:"dir"`
+	Runs          int      `json:"runs"`
+	Depth         int      `json:"depth"`
+	Seed          uint64   `json:"seed"`
+	StepTimeoutMS int64    `json:"step_timeout_ms"`
+	FaultRate     float64  `json:"fault_rate"`
+}
+
 type options struct {
 	Mode     string          `json:"mode"`
 	IRSHA256 string          `json:"ir_sha256"`
 	Explore  *exploreOpts    `json:"explore,omitempty"`
+	Conform  *conformOpts    `json:"conform,omitempty"`
 	Corpus   []corpusIn      `json:"corpus,omitempty"`
 	Trace    json.RawMessage `json:"trace,omitempty"`
 	Full     bool            `json:"full,omitempty"`
@@ -61,9 +84,9 @@ type corpusResult struct {
 }
 
 type stepOut struct {
-	Index int           `json:"index"`
-	Event twinrt.Event  `json:"event"`
-	Diff  []change      `json:"diff"`
+	Index int          `json:"index"`
+	Event twinrt.Event `json:"event"`
+	Diff  []change     `json:"diff"`
 }
 
 type violationOut struct {
@@ -85,8 +108,9 @@ type shrunkOut struct {
 }
 
 type exploreReport struct {
-	Explore explore.Report `json:"explore"`
-	Shrunk  []shrunkOut    `json:"shrunk,omitempty"`
+	Explore     explore.Report `json:"explore"`
+	Shrunk      []shrunkOut    `json:"shrunk,omitempty"`
+	Interrupted bool           `json:"interrupted,omitempty"`
 }
 
 type change struct {
@@ -96,28 +120,46 @@ type change struct {
 }
 
 type replayStep struct {
-	Event   twinrt.Event       `json:"event"`
-	Enabled bool               `json:"enabled"`
-	Return  *twinrt.Value      `json:"return,omitempty"`
-	Diff    []change           `json:"diff,omitempty"`
+	Event   twinrt.Event            `json:"event"`
+	Enabled bool                    `json:"enabled"`
+	Return  *twinrt.Value           `json:"return,omitempty"`
+	Diff    []change                `json:"diff,omitempty"`
 	State   map[string]twinrt.Value `json:"state,omitempty"`
 }
 
 type replayReport struct {
-	IRMatch    bool         `json:"ir_match"`
-	Valid      bool         `json:"valid"`
-	InvalidAt  int          `json:"invalid_at"`
-	Applied    int          `json:"applied"`
-	Reproduced bool         `json:"reproduced"`
-	Violations []string     `json:"violations"`
-	Steps      []replayStep `json:"steps"`
-	Error      string       `json:"error,omitempty"`
+	IRMatch    bool     `json:"ir_match"`
+	Valid      bool     `json:"valid"`
+	InvalidAt  int      `json:"invalid_at"`
+	Applied    int      `json:"applied"`
+	Reproduced bool     `json:"reproduced"`
+	Violations []string `json:"violations"`
+	// Details are the observed violations with their kinds and details.
+	Details []violationOut `json:"details,omitempty"`
+	Steps   []replayStep   `json:"steps"`
+	// StopState is the full state where replay stopped (after the last
+	// applied event, or the initial state).
+	StopState map[string]twinrt.Value `json:"stop_state,omitempty"`
+	Error     string                  `json:"error,omitempty"`
 }
 
 type shrinkReport struct {
 	IRMatch bool      `json:"ir_match"`
 	Valid   bool      `json:"valid"`
 	Result  shrunkOut `json:"result"`
+}
+
+type conformReport struct {
+	Session *conform.Report `json:"session,omitempty"`
+	// Unsupported are the event types the adapter declared in hello.
+	Unsupported []string `json:"unsupported"`
+	// Skipped are corpus traces that do not parse against the current twin.
+	Skipped []corpusResult `json:"skipped,omitempty"`
+	// DivergenceTrace and TwinFailureTrace are the canonical encodings of
+	// the session's traces (the form hashed into corpus IDs).
+	DivergenceTrace  json.RawMessage `json:"divergence_trace,omitempty"`
+	TwinFailureTrace json.RawMessage `json:"twin_failure_trace,omitempty"`
+	Error            string          `json:"error,omitempty"`
 }
 
 var out = bufio.NewWriter(os.Stdout)
@@ -161,6 +203,10 @@ func main() {
 		emit("report", runReplay(o))
 	case "shrink":
 		emit("report", runShrink(o))
+	case "conform":
+		rep, code := runConform(o)
+		emit("report", rep)
+		os.Exit(code)
 	default:
 		emit("report", map[string]string{"error": fmt.Sprintf("unknown mode %q", o.Mode)})
 		os.Exit(2)
@@ -192,11 +238,12 @@ func runExplore(o options) exploreReport {
 			return replayCorpus(m, o.Corpus)
 		}
 	}
-	rep := explore.Run(newModel, opts)
-	res := exploreReport{Explore: rep}
-	if e.NoShrink {
-		return res
-	}
+	// SIGTERM/SIGINT from the CLI stops exploration like a timeout; the
+	// report is marked interrupted.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	rep := explore.RunContext(ctx, newModel, opts)
+	res := exploreReport{Explore: rep, Interrupted: ctx.Err() != nil}
 	m := newModel()
 	schema := m.Describe()
 	for _, v := range rep.Violations {
@@ -208,7 +255,15 @@ func runExplore(o options) exploreReport {
 			Events:       v.Trace,
 		}
 		so := shrunkOut{Invariant: v.Invariant, OriginalLength: len(v.Trace)}
-		r, err := shrink.Shrink(m, t, shrink.Options{Exhaustive: opts.Mode == explore.ModeExhaustive})
+		var (
+			r   shrink.Result
+			err error
+		)
+		if e.NoShrink || ctx.Err() != nil {
+			r = shrink.Result{Trace: t, OriginalLen: len(t.Events), ShrunkLen: len(t.Events)}
+		} else {
+			r, err = shrink.Shrink(m, t, shrink.Options{Exhaustive: opts.Mode == explore.ModeExhaustive})
+		}
 		if err != nil {
 			// Not shrinkable (e.g. not reproducible by replay): keep the
 			// original trace.
@@ -297,20 +352,43 @@ func runReplay(o options) replayReport {
 		rep.Error = err.Error()
 		return rep
 	}
-	r, err := twinrt.Replay(m, t, twinrt.ReplayOptions{Steps: true, Full: o.Full})
+	// Full states are always computed so the stop state can be reported;
+	// per-step states are returned only with --full.
+	r, err := twinrt.Replay(m, t, twinrt.ReplayOptions{Steps: true, Full: true})
 	if err != nil {
 		rep.Error = err.Error()
 	}
 	rep.Valid, rep.InvalidAt, rep.Applied, rep.Reproduced = r.Valid, r.InvalidAt, r.Applied, r.Reproduced
 	rep.Violations = r.Names()
+	for _, v := range r.Violations {
+		rep.Details = append(rep.Details, violationOut{Name: v.Name, Kind: v.Kind, Detail: v.Detail})
+	}
 	for _, s := range r.Steps {
-		st := replayStep{Event: s.Event, Enabled: s.Enabled, Return: s.Return, State: s.State}
+		st := replayStep{Event: s.Event, Enabled: s.Enabled, Return: s.Return}
+		if o.Full {
+			st.State = s.State
+		}
 		for _, c := range s.Diff {
 			st.Diff = append(st.Diff, change{Path: c.Path, Before: c.Before, After: c.After})
 		}
 		rep.Steps = append(rep.Steps, st)
 	}
+	rep.StopState = stopState(m, r)
 	return rep
+}
+
+// stopState returns the full state after the last applied event, or the
+// initial state when no event was applied.
+func stopState(m twinrt.Model, r twinrt.ReplayResult) map[string]twinrt.Value {
+	for i := len(r.Steps) - 1; i >= 0; i-- {
+		if r.Steps[i].Enabled && r.Steps[i].State != nil {
+			return r.Steps[i].State
+		}
+	}
+	if insp, ok := m.(twinrt.Inspector); ok {
+		return insp.Inspect(m.Init())
+	}
+	return nil
 }
 
 func runShrink(o options) shrinkReport {
@@ -323,16 +401,205 @@ func runShrink(o options) shrinkReport {
 	}
 	rep.Result.Invariant = t.Violation
 	rep.Result.OriginalLength = len(t.Events)
+	if t.Kind != twinrt.TraceCounterexample {
+		rep.Result.Error = fmt.Sprintf("only counterexample traces can be shrunk against the twin (this trace is a %s)", t.Kind)
+		return rep
+	}
 	r, err := shrink.Shrink(m, t, shrink.Options{})
 	if err != nil {
 		rep.Result.Error = err.Error()
 		return rep
 	}
 	rep.Valid = true
+	// The shrunk trace is recorded against the current twin.
+	r.Trace.Twin = twinrt.TraceTwin{Name: m.Describe().Name, IRSHA256: o.IRSHA256}
 	b, err := twinrt.MarshalTrace(r.Trace)
 	if err != nil {
 		rep.Result.Error = err.Error()
 	}
 	rep.Result.Trace, rep.Result.Length, rep.Result.Minimal, rep.Result.Replays = b, r.ShrunkLen, r.Minimal, r.Replays
+	rep.Result.Steps, rep.Result.Final = describe(m, r.Trace)
 	return rep
+}
+
+// adapterProc is the subprocess adapter, running in its own process group
+// so that signals reach any children it spawns.
+type adapterProc struct {
+	cmd      *exec.Cmd
+	stdin    *os.File // our end of the adapter's stdin
+	stdout   *os.File // our end of the adapter's stdout
+	exited   chan struct{}
+	termOnce sync.Once
+}
+
+// startAdapter starts argv in dir with stdin/stdout on fresh pipes and
+// stderr passed through.
+func startAdapter(argv []string, dir string) (*adapterProc, error) {
+	if len(argv) == 0 {
+		return nil, errors.New("empty adapter command")
+	}
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		return nil, err
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = dir
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, os.Stderr
+	setProcessGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		for _, f := range []*os.File{inR, inW, outR, outW} {
+			_ = f.Close()
+		}
+		return nil, err
+	}
+	// The child holds its own copies; close ours so EOF propagates.
+	_ = inR.Close()
+	_ = outW.Close()
+	// Tell the CLI the adapter's process (group) so it can still stop it
+	// if this harness is killed before cleaning up.
+	emit("adapter", map[string]int{"pid": cmd.Process.Pid})
+	p := &adapterProc{cmd: cmd, stdin: inW, stdout: outR, exited: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(p.exited)
+	}()
+	return p, nil
+}
+
+// terminate sends SIGTERM to the adapter's process group, waits up to 1 s
+// for the adapter to exit, then sends SIGKILL to the group (which also
+// removes any children left behind) and reaps the adapter. It is safe to
+// call more than once and from several goroutines; later calls wait for
+// the first to finish.
+func (p *adapterProc) terminate() {
+	p.termOnce.Do(func() {
+		signalGroup(p.cmd.Process, syscall.SIGTERM)
+		select {
+		case <-p.exited:
+		case <-time.After(time.Second):
+		}
+		signalGroup(p.cmd.Process, syscall.SIGKILL)
+		<-p.exited
+		_ = p.stdout.Close()
+	})
+}
+
+// shutdown ends a session: closing stdin lets a well-behaved adapter exit
+// on its own within 1 s; terminate then cleans up whatever is left.
+func (p *adapterProc) shutdown(graceful bool) {
+	_ = p.stdin.Close()
+	if graceful {
+		select {
+		case <-p.exited:
+		case <-time.After(time.Second):
+		}
+	}
+	p.terminate()
+}
+
+func runConform(o options) (conformReport, int) {
+	var out conformReport
+	out.Unsupported = []string{}
+	c := o.Conform
+	if c == nil {
+		out.Error = "conform options missing"
+		return out, 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	m := newModel()
+	schema := m.Describe()
+	twin := twinrt.TraceTwin{Name: schema.Name, IRSHA256: o.IRSHA256}
+	var corpus []conform.CorpusTrace
+	for _, ci := range o.Corpus {
+		t, err := twinrt.UnmarshalTrace(&schema, ci.Trace)
+		if err != nil {
+			out.Skipped = append(out.Skipped, corpusResult{ID: ci.ID, Disposition: "obsolete", Detail: err.Error()})
+			continue
+		}
+		corpus = append(corpus, conform.CorpusTrace{ID: ci.ID, Trace: t})
+	}
+	stepTimeout := time.Duration(c.StepTimeoutMS) * time.Millisecond
+	if stepTimeout <= 0 {
+		stepTimeout = conform.DefaultStepTimeout
+	}
+	adapterFailure := func(op string, err error) *conform.Report {
+		r := &conform.Report{
+			Result: conform.ResultAdapterError, Seed: c.Seed, Corpus: []conform.CorpusResult{},
+			Coverage: conform.Coverage{Actions: map[string]int64{}, Faults: map[string]int64{}},
+			AdapterError: &conform.AdapterError{
+				Run: -1, Op: op, Message: err.Error(), Timeout: errors.Is(err, conform.ErrTimeout),
+				Events: []twinrt.Event{}, During: "run",
+			},
+		}
+		if ctx.Err() != nil {
+			r.Result, r.AdapterError = conform.ResultInterrupted, nil
+		}
+		return r
+	}
+
+	p, err := startAdapter(c.Argv, c.Dir)
+	if err != nil {
+		out.Session = adapterFailure("start", fmt.Errorf("start adapter %q: %w", c.Argv, err))
+		return out, 0
+	}
+	// Kill the adapter from a signal as soon as it arrives, even while a
+	// call is in flight (the engine abandons it on cancellation).
+	go func() {
+		select {
+		case <-ctx.Done():
+			p.terminate()
+		case <-p.exited:
+		}
+	}()
+	// The client kills on a timeout or protocol violation; terminate may
+	// wait up to 1 s, so it runs in the background (shutdown waits for it).
+	client := conform.NewClient(newModel(), io.Reader(p.stdout), io.Writer(p.stdin), func() { go p.terminate() })
+	defer client.Close()
+
+	hctx, cancel := context.WithTimeout(ctx, stepTimeout)
+	unsup, err := client.Hello(hctx, o.IRSHA256)
+	cancel()
+	var rep *conform.Report
+	if err != nil {
+		rep = adapterFailure("hello", err)
+	} else {
+		for _, u := range unsup {
+			out.Unsupported = append(out.Unsupported, string(u))
+		}
+		rep, err = conform.Run(ctx, m, client, conform.Options{
+			Runs: c.Runs, Depth: c.Depth, Seed: c.Seed, FaultRate: c.FaultRate,
+			Unsupported: unsup, StepTimeout: stepTimeout, Corpus: corpus, Twin: twin,
+			Progress: func(pr conform.Progress) {
+				emit("progress", map[string]any{"runs_completed": pr.RunsCompleted, "steps": pr.Steps})
+			},
+		})
+		if err != nil {
+			out.Error = err.Error()
+		}
+	}
+	p.shutdown(ctx.Err() == nil)
+	if rep != nil {
+		if ctx.Err() != nil && rep.Result == conform.ResultPass {
+			rep.Result = conform.ResultInterrupted
+		}
+		if rep.Divergence != nil {
+			out.DivergenceTrace, _ = twinrt.MarshalTrace(rep.Divergence.Trace)
+		}
+		if rep.TwinFailure != nil {
+			out.TwinFailureTrace, _ = twinrt.MarshalTrace(rep.TwinFailure.Trace)
+		}
+	}
+	out.Session = rep
+	if ctx.Err() != nil {
+		return out, 1
+	}
+	return out, 0
 }

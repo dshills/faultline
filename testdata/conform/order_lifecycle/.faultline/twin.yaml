@@ -1,0 +1,115 @@
+# order_lifecycle conformance twin: the fixed reference model
+# (testdata/models/order_lifecycle/fixed.twin.yaml) with an observe list,
+# so conformance compares the order's status and captured flag (and,
+# always, every instance's up/down status) with the implementation.
+version: 1
+name: order_lifecycle
+description: "FIX: Ship re-checks atomically that the order is still paid at ship time and abandons the pick otherwise, so a cancel/retry between Pick and Ship can no longer ship an unpaid order."
+sources:
+  spec: { path: specs/SPEC.md, sha256: "055de0e94ad09becfe4c1af7ab7b9fab41935e279c611e1c66343029f42dbf8c" }
+types:
+  Status: enum{pending, paid, shipped, cancelled}
+  Confirmation: enum{confirm}
+globals:
+  - name: status
+    type: Status
+    durability: durable
+    refs: ["SPEC.md:5-6"]
+  - name: captured
+    type: bool
+    durability: durable
+    refs: ["SPEC.md:6-7"]
+actors:
+  - name: gateway
+    count: 1
+    refs: ["SPEC.md:11-12"]
+  - name: orders
+    count: 1
+    refs: ["SPEC.md:5", "SPEC.md:12-14", "SPEC.md:18-21"]
+  - name: warehouse
+    count: 1
+    state:
+      - name: picked
+        type: bool
+        durability: volatile
+    refs: ["SPEC.md:25-27", "SPEC.md:37"]
+channels:
+  - name: confirmations
+    from: gateway
+    to: orders
+    message: Confirmation
+    capacity: 2
+    ordering: fifo
+    refs: ["SPEC.md:11-12", "SPEC.md:36"]
+actions:
+  - name: Confirm
+    actor: gateway
+    guard: status == pending
+    effect: |
+      for o in instances(orders) {
+        send(confirmations, o, confirm)
+      }
+    refs: ["SPEC.md:11-12"]
+  - name: HandleConfirm
+    actor: orders
+    receive: { channel: confirmations, as: m }
+    effect: |
+      if status == pending {
+        status = paid
+        captured = true
+      }
+    refs: ["SPEC.md:12-14"]
+  - name: Cancel
+    actor: orders
+    guard: status == pending || status == paid
+    effect: |
+      status = cancelled
+      captured = false
+    refs: ["SPEC.md:18-19"]
+  - name: Retry
+    actor: orders
+    guard: status == cancelled
+    effect: |
+      status = pending
+    refs: ["SPEC.md:19-21"]
+  - name: Pick
+    actor: warehouse
+    guard: "!picked && status == paid"
+    effect: |
+      picked = true
+    refs: ["SPEC.md:25"]
+  - name: Ship
+    actor: warehouse
+    guard: picked
+    effect: |
+      if status == paid {
+        status = shipped
+      }
+      picked = false
+    refs: ["SPEC.md:25-27"]
+invariants:
+  - name: NoShipWithoutPayment
+    expr: status != shipped || captured
+    refs: ["SPEC.md:31-32"]
+terminal: status == shipped
+faults:
+  crash_restart:
+    actors: [warehouse]
+    max_per_run: 1
+    refs: ["SPEC.md:37-39"]
+  partial_write:
+    enabled: true
+  global_crash:
+    enabled: false
+    max_per_run: 0
+    refs: ["SPEC.md:38-39"]
+  messages:
+    drop: true
+    duplicate: true
+    reorder: false
+    channels: [confirmations]
+    max_per_run: 2
+    refs: ["SPEC.md:36"]
+observe:
+  - status
+  - captured
