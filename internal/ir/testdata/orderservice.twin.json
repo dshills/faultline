@@ -1,0 +1,243 @@
+{
+  "version": 1,
+  "name": "orderservice",
+  "description": "Order lifecycle with replicated servers",
+  "sources": {
+    "spec": {
+      "path": "specs/SPEC.md",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "plan": {
+      "path": "specs/PLAN.md",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    }
+  },
+  "types": {
+    "Status": "enum{pending, paid, shipped, cancelled}",
+    "OrderID": "int[0..MaxOrders-1]",
+    "Order": "record{status: Status, amount: int[0..3]}",
+    "Request": "record{op: enum{pay, ship}, id: OrderID, reply_to: ref<client>}"
+  },
+  "constants": {
+    "MaxOrders": 3,
+    "Replicas": 2
+  },
+  "globals": [
+    {
+      "name": "db_orders",
+      "type": "map<OrderID, Order>",
+      "durability": "durable",
+      "init": {},
+      "refs": [
+        "SPEC.md:40-52"
+      ]
+    },
+    {
+      "name": "payments",
+      "type": "set<OrderID>",
+      "durability": "durable",
+      "refs": [
+        "SPEC.md:44-49"
+      ]
+    },
+    {
+      "name": "primaries",
+      "type": "set<ref<server>>",
+      "durability": "volatile",
+      "refs": [
+        "SPEC.md:130-133"
+      ]
+    }
+  ],
+  "actors": [
+    {
+      "name": "server",
+      "count": "Replicas",
+      "state": [
+        {
+          "name": "cache",
+          "type": "map<OrderID, Status>",
+          "durability": "volatile"
+        },
+        {
+          "name": "wal",
+          "type": "seq<OrderID, 8>",
+          "durability": "durable"
+        }
+      ],
+      "on_restart": "for id in wal { cache[id] = db_orders[id].status }",
+      "refs": [
+        "SPEC.md:60-75",
+        "PLAN.md:110-118"
+      ]
+    },
+    {
+      "name": "client",
+      "count": 2,
+      "state": [
+        {
+          "name": "pending_reply",
+          "type": "opt<OrderID>",
+          "durability": "volatile"
+        }
+      ],
+      "refs": [
+        "SPEC.md:20"
+      ]
+    }
+  ],
+  "channels": [
+    {
+      "name": "requests",
+      "from": "client",
+      "to": "server",
+      "message": "Request",
+      "capacity": 4,
+      "ordering": "fifo",
+      "refs": [
+        "SPEC.md:80-88"
+      ]
+    },
+    {
+      "name": "replies",
+      "from": "server",
+      "to": "client",
+      "message": "OrderID",
+      "capacity": 4,
+      "ordering": "unordered",
+      "refs": [
+        "SPEC.md:89"
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "name": "Pay",
+      "actor": "server",
+      "params": [
+        {
+          "name": "id",
+          "type": "OrderID"
+        }
+      ],
+      "guard": "db_orders[id].status == pending",
+      "effect": "let o = db_orders[id]\no.status = paid\ndb_orders[id] = o          # durable write 1\nadd(payments, id)          # durable write 2 (payments is a durable global)\nreturn ok",
+      "atomic": false,
+      "returns": "enum{ok, rejected}",
+      "refs": [
+        "SPEC.md:44-49"
+      ]
+    },
+    {
+      "name": "SendRequest",
+      "actor": "client",
+      "params": [
+        {
+          "name": "id",
+          "type": "OrderID"
+        }
+      ],
+      "guard": "isnone(pending_reply)",
+      "effect": "choose s in instances(server) {\n  send(requests, s, Request{op: pay, id: id, reply_to: self})\n}\npending_reply = id",
+      "refs": [
+        "SPEC.md:80-84"
+      ]
+    },
+    {
+      "name": "RetryRequest",
+      "actor": "client",
+      "guard": "!isnone(pending_reply)",
+      "effect": "choose s in instances(server) {\n  send(requests, s, Request{op: pay, id: some(pending_reply), reply_to: self})\n}",
+      "refs": [
+        "SPEC.md:90"
+      ]
+    },
+    {
+      "name": "HandleReply",
+      "actor": "client",
+      "receive": {
+        "channel": "replies",
+        "as": "id"
+      },
+      "guard": "!isnone(pending_reply) && some(pending_reply) == id",
+      "effect": "pending_reply = none",
+      "refs": [
+        "SPEC.md:91"
+      ]
+    },
+    {
+      "name": "HandleRequest",
+      "actor": "server",
+      "receive": {
+        "channel": "requests",
+        "as": "m"
+      },
+      "guard": "m.op == pay",
+      "effect": "if db_orders[m.id].status == pending {\n  let o = db_orders[m.id]\n  o.status = paid\n  db_orders[m.id] = o\n  add(payments, m.id)\n}\nwal = append(wal, m.id)\nsend(replies, m.reply_to, m.id)",
+      "refs": [
+        "SPEC.md:85-88"
+      ]
+    }
+  ],
+  "invariants": [
+    {
+      "name": "NoShipWithoutPayment",
+      "expr": "all(id in OrderID, db_orders[id].status != shipped || has(payments, id))",
+      "refs": [
+        "SPEC.md:101"
+      ]
+    },
+    {
+      "name": "AtMostOnePrimary",
+      "expr": "len(primaries) <= 1",
+      "refs": [
+        "SPEC.md:130-133"
+      ]
+    }
+  ],
+  "terminal": "all(id in OrderID, db_orders[id].status != pending)",
+  "faults": {
+    "crash_restart": {
+      "actors": [
+        "server"
+      ],
+      "max_per_run": 3
+    },
+    "partial_write": {
+      "enabled": true
+    },
+    "global_crash": {
+      "enabled": false,
+      "max_per_run": 1,
+      "refs": [
+        "SPEC.md:150"
+      ]
+    },
+    "messages": {
+      "drop": true,
+      "duplicate": true,
+      "reorder": false,
+      "channels": [
+        "requests",
+        "replies"
+      ],
+      "max_per_run": 4,
+      "refs": [
+        "SPEC.md:80-88"
+      ]
+    }
+  },
+  "observe": [
+    "db_orders",
+    "server.wal"
+  ],
+  "assumptions": [
+    {
+      "text": "Clients retry until they receive a reply.",
+      "refs": [
+        "SPEC.md:90",
+        "specs/SPEC.md:12"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "name": "mini",
+  "types": {
+    "T": "int[0..2]"
+  },
+  "constants": {
+    "N": 2
+  },
+  "actors": [
+    {
+      "name": "node",
+      "count": "N",
+      "state": [
+        {
+          "name": "x",
+          "type": "T",
+          "durability": "durable"
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "name": "Step",
+      "actor": "node",
+      "guard": "x < 2",
+      "effect": "x = x + 1",
+      "refs": [
+        "SPEC.md:1"
+      ]
+    }
+  ],
+  "invariants": [
+    {
+      "name": "Small",
+      "expr": "x >= 0",
+      "refs": [
+        "SPEC.md:2-3"
+      ]
+    }
+  ]
+}

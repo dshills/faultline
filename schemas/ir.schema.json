@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dshills/faultline/schemas/ir.schema.json",
+  "title": "Faultline Twin IR",
+  "description": "Structure of twin.yaml / its JSON form (SPEC.md §6). Expressions and type expressions are strings checked by Faultline's validator, not by this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name"],
+  "properties": {
+    "version": { "const": 1 },
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 40 },
+    "description": { "type": "string" },
+    "sources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "spec": { "$ref": "#/$defs/source" },
+        "plan": { "$ref": "#/$defs/source" }
+      }
+    },
+    "types": {
+      "type": "object",
+      "description": "Named types: name -> type expression (§6.3).",
+      "propertyNames": { "$ref": "#/$defs/identifier" },
+      "additionalProperties": { "$ref": "#/$defs/typeExpr" }
+    },
+    "constants": {
+      "type": "object",
+      "description": "Integer or boolean literals (§6.4).",
+      "propertyNames": { "$ref": "#/$defs/identifier" },
+      "additionalProperties": { "type": ["integer", "boolean"] }
+    },
+    "globals": { "type": "array", "items": { "$ref": "#/$defs/variable" } },
+    "actors": { "type": "array", "items": { "$ref": "#/$defs/actor" } },
+    "channels": { "type": "array", "items": { "$ref": "#/$defs/channel" } },
+    "actions": { "type": "array", "items": { "$ref": "#/$defs/action" } },
+    "invariants": { "type": "array", "items": { "$ref": "#/$defs/invariant" } },
+    "terminal": { "$ref": "#/$defs/expr" },
+    "faults": { "$ref": "#/$defs/faults" },
+    "observe": {
+      "type": "array",
+      "description": "Global names or actor.var (§12.2).",
+      "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)?$" }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string" },
+          "refs": { "$ref": "#/$defs/refs" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "identifier": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+    "typeExpr": {
+      "type": "string",
+      "minLength": 1,
+      "description": "bool | int[lo..hi] | enum{a, b} | ref<actor> | record{f: T, ...} | set<T> | map<K, V> | seq<T, N> | opt<T> | TypeName"
+    },
+    "expr": {
+      "type": ["string", "boolean", "integer"],
+      "description": "Expression or statement block in the restricted Go-syntax language (§6.8.2)."
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^[^:/\\\\\\s][^:\\\\\\s]*:[1-9][0-9]*(-[1-9][0-9]*)?$",
+      "description": "FILE:line or FILE:start-end (§6.11); FILE is a basename or relative path, e.g. SPEC.md:40-52 or specs/SPEC.md:12."
+    },
+    "refs": { "type": "array", "items": { "$ref": "#/$defs/ref" } },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "variable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "durability"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identifier" },
+        "type": { "$ref": "#/$defs/typeExpr" },
+        "durability": { "enum": ["durable", "volatile"] },
+        "init": {
+          "description": "Literal initial value; omitted means the zero value. {} is the empty set/map/seq.",
+          "oneOf": [
+            { "type": ["integer", "boolean", "string"] },
+            { "type": "object", "maxProperties": 0 }
+          ]
+        },
+        "refs": { "$ref": "#/$defs/refs" }
+      }
+    },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "count"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identifier" },
+        "count": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1, "maximum": 8 },
+            { "$ref": "#/$defs/identifier" }
+          ]
+        },
+        "state": { "type": "array", "items": { "$ref": "#/$defs/variable" } },
+        "on_restart": { "$ref": "#/$defs/expr" },
+        "refs": { "$ref": "#/$defs/refs" }
+      }
+    },
+    "channel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "from", "to", "message", "capacity", "ordering"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identifier" },
+        "from": { "$ref": "#/$defs/identifier" },
+        "to": { "$ref": "#/$defs/identifier" },
+        "message": { "$ref": "#/$defs/typeExpr" },
+        "capacity": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "ordering": { "enum": ["fifo", "unordered"] },
+        "refs": { "$ref": "#/$defs/refs" }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "actor"],
+      "properties": {
+        "name": { "$ref": "#/$defs/identifier" },
+        "actor": { "$ref": "#/$defs/identifier" },
+        "params": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type"],
+            "properties": {
+              "name": { "$ref": "#/$defs/identifier" },
+              "type": { "$ref": "#/$defs/typeExpr" }
+            }
+          }
+        },
+        "receive": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["channel", "as"],
+          "properties": {
+            "channel": { "$ref": "#/$defs/identifier" },
+            "as": { "$ref": "#/$defs/identifier" }
+          }
+        },
+        "guard": { "$ref": "#/$defs/expr" },
+        "effect": { "$ref": "#/$defs/expr" },
+        "atomic": { "type": "boolean", "default": true },
+        "returns": { "$ref": "#/$defs/typeExpr" },
+        "refs": { "$ref": "#/$defs/refs" }
+      }
+    },
+    "invariant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "expr"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]*$" },
+        "expr": { "$ref": "#/$defs/expr" },
+        "refs": { "$ref": "#/$defs/refs" }
+      }
+    },
+    "budget": { "type": "integer", "minimum": 0, "maximum": 1048576 },
+    "faults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "crash_restart": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "actors": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/identifier" },
+              "description": "Actors that may crash; omitted = all, [] disables crash and partial_write."
+            },
+            "max_per_run": { "$ref": "#/$defs/budget", "default": 3 },
+            "refs": { "$ref": "#/$defs/refs" }
+          }
+        },
+        "partial_write": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "refs": { "$ref": "#/$defs/refs" }
+          }
+        },
+        "global_crash": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "max_per_run": { "$ref": "#/$defs/budget", "default": 1 },
+            "refs": { "$ref": "#/$defs/refs" }
+          }
+        },
+        "messages": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "drop": { "type": "boolean", "default": true },
+            "duplicate": { "type": "boolean", "default": true },
+            "reorder": { "type": "boolean", "default": true },
+            "channels": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/identifier" },
+              "description": "Channels subject to message faults; omitted = all."
+            },
+            "max_per_run": { "$ref": "#/$defs/budget", "default": 4 },
+            "refs": { "$ref": "#/$defs/refs" }
+          }
+        }
+      }
+    }
+  }
+}
