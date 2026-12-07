@@ -1,0 +1,84 @@
+name: release
+
+# Pushing a tag like v1.2.3 tests the tagged commit, builds static binaries
+# for darwin/linux × amd64/arm64 with `make dist`, and publishes them with
+# SHA256SUMS as a GitHub release. Tags with a suffix (v1.2.3-rc.1) are
+# published as prereleases. If a release for the tag already exists (for
+# example one drafted by hand), its assets are replaced.
+#
+# Run the workflow manually (Actions → release → Run workflow) for a dry
+# run: it builds and tests the same way and keeps the binaries as a workflow
+# artifact, but publishes nothing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      IS_TAG: ${{ github.ref_type == 'tag' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history and tags, so `git describe` works
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Test
+        run: |
+          go test ./...
+          go test -tags e2etest ./internal/e2e/...
+
+      - name: Build binaries
+        run: |
+          if [ "$IS_TAG" = true ]; then
+            make dist VERSION="$TAG"
+          else
+            make dist
+          fi
+          ls -l dist
+          cat dist/SHA256SUMS
+
+      - name: Check the binary reports the release version
+        if: env.IS_TAG == 'true'
+        run: |
+          out=$(./dist/faultline-linux-amd64 version)
+          echo "$out"
+          case "$out" in
+            "faultline $TAG "*) ;;
+            *) echo "::error::binary reports '$out', expected version $TAG"; exit 1 ;;
+          esac
+
+      - name: Keep binaries as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: faultline-${{ github.ref_name }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: env.IS_TAG == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(dist/faultline-darwin-amd64 dist/faultline-darwin-arm64 dist/faultline-linux-amd64 dist/faultline-linux-arm64 dist/SHA256SUMS)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists; replacing its assets."
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            flags=(--verify-tag --title "Faultline $TAG" --generate-notes)
+            case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+            gh release create "$TAG" "${assets[@]}" "${flags[@]}"
+          fi
+          gh release view "$TAG" --json url,assets --jq '.url, (.assets[].name)'

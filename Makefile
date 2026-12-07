@@ -29,7 +29,11 @@ acceptance:
 perf:
 	bash scripts/perf.sh
 
+# dist cross-compiles static release binaries and SHA256SUMS into dist/.
+# The release workflow (.github/workflows/release.yml) runs this target.
 dist:
+	rm -rf dist && mkdir -p dist
 	for os in darwin linux; do for arch in amd64 arm64; do \
-	  GOOS=$$os GOARCH=$$arch go build -ldflags "$(LDFLAGS)" -o dist/faultline-$$os-$$arch ./cmd/faultline; \
+	  CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o dist/faultline-$$os-$$arch ./cmd/faultline || exit 1; \
 	done; done
+	cd dist && if command -v sha256sum >/dev/null; then sha256sum faultline-* > SHA256SUMS; else shasum -a 256 faultline-* > SHA256SUMS; fi

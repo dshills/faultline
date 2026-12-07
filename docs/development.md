@@ -11,7 +11,7 @@ make e2e          # end-to-end tests against the built binary (-tags e2etest)
 make acceptance   # reference models and acceptance criteria (-tags acceptance, up to 60m)
 make bench        # benchmarks
 make perf         # manual P1–P4 performance measurement (scripts/perf.sh)
-make dist         # cross-compile darwin/linux × amd64/arm64 into dist/
+make dist         # static release binaries for darwin/linux × amd64/arm64, plus SHA256SUMS, in dist/
 ```
 
 ## Repository map
@@ -49,6 +49,31 @@ CI tests linux/amd64, linux/arm64, darwin/arm64 and darwin/amd64. It also runs
 the e2e suite on Linux and macOS, an offline job inside `unshare -rn`, lint,
 and a short fuzz. A nightly workflow runs long fuzzing and the acceptance
 suite.
+
+## Releasing
+
+Tag a commit on `main` whose CI is green, and push the tag:
+
+```sh
+git tag -a v0.2.0 -m "Faultline v0.2.0"
+git push origin v0.2.0
+```
+
+The [release workflow](../.github/workflows/release.yml) then:
+
+1. Runs the unit and e2e tests on the tagged commit.
+2. Builds static binaries for darwin/linux × amd64/arm64 with `make dist`.
+3. Checks that they report the tag as their version.
+4. Publishes them with `SHA256SUMS` as a GitHub release.
+
+The release notes are generated from the commits since the previous tag.
+Edit them on GitHub afterwards if you like. A tag with a suffix such as
+`v0.2.0-rc.1` becomes a prerelease. If a release for the tag already exists,
+the workflow replaces its binaries and leaves the notes alone.
+
+To check the build without publishing, run the workflow by hand (Actions →
+release → Run workflow). It builds and tests the same way and keeps the
+binaries as a workflow artifact. `make dist` produces the same files locally.
 
 ## Performance
 
