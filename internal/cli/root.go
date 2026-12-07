@@ -12,6 +12,7 @@ import (
 	"github.com/dshills/faultline/internal/config"
 	"github.com/dshills/faultline/internal/exitcode"
 	"github.com/dshills/faultline/internal/fsutil"
+	"github.com/dshills/faultline/internal/llm"
 	"github.com/dshills/faultline/internal/project"
 )
 
@@ -40,6 +41,9 @@ type App struct {
 	// SpecPath and PlanPath are absolute; PlanPath is "" when no plan is used.
 	SpecPath string
 	PlanPath string
+
+	// NewProvider, if set, replaces LLM provider construction (tests).
+	NewProvider func(provider, model string) (llm.Provider, error)
 
 	ran bool // a command's RunE started; parse errors happen before this
 }

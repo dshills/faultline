@@ -89,15 +89,6 @@ func llmFlags(cmd *cobra.Command) {
 	cmd.Flags().String("model", "", "LLM model")
 }
 
-func (a *App) extractCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "extract", Short: "Generate twin.yaml from the spec and plan (uses an LLM)", Args: cobra.NoArgs}
-	llmFlags(cmd)
-	cmd.Flags().Bool("force", false, "overwrite an existing twin.yaml (saved to twin.yaml.bak)")
-	cmd.Flags().Bool("no-cache", false, "bypass the extraction cache")
-	cmd.RunE = a.notImplemented("extract")
-	return cmd
-}
-
 func (a *App) compileCmd() *cobra.Command {
 	return &cobra.Command{Use: "compile", Short: "Validate, generate Go, and build the harness", Args: cobra.NoArgs, RunE: a.notImplemented("compile")}
 }
