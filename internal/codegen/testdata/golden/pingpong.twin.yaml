@@ -1,0 +1,54 @@
+# Golden IR: request/response over channels with choose, receive, and returns.
+version: 1
+name: ping_pong
+types:
+  Msg: "record{n: int[0..3], from: ref<client>}"
+actors:
+  - name: client
+    count: 2
+    state:
+      - {name: waiting, type: bool, durability: volatile}
+      - {name: got, type: "opt<int[0..3]>", durability: volatile}
+  - name: server
+    count: 2
+    state:
+      - {name: served, type: "int[0..7]", durability: durable}
+channels:
+  - {name: ping, from: client, to: server, message: Msg, capacity: 2, ordering: fifo}
+  - {name: pong, from: server, to: client, message: "int[0..3]", capacity: 2, ordering: unordered}
+actions:
+  - name: Ping
+    actor: client
+    params: [{name: n, type: "int[0..3]"}]
+    guard: "!waiting"
+    effect: |
+      choose s in instances(server) {
+        send(ping, s, Msg{n: n, from: self})
+      }
+      waiting = true
+    refs: ["SPEC.md:1"]
+  - name: Serve
+    actor: server
+    receive: {channel: ping, as: m}
+    returns: enum{ok, busy}
+    effect: |
+      if served == 7 {
+        return busy
+      }
+      served = served + 1
+      send(pong, m.from, m.n)
+      return ok
+    refs: ["SPEC.md:2"]
+  - name: Pong
+    actor: client
+    receive: {channel: pong, as: v}
+    guard: waiting
+    effect: |
+      got = v
+      waiting = false
+    refs: ["SPEC.md:3"]
+invariants:
+  - name: Bounded
+    expr: all(s in instances(server), served@s <= 7)
+    refs: ["SPEC.md:4"]
+observe: [server.served]

@@ -1,0 +1,169 @@
+// Command semdriver drives generated micro-twins for the codegen semantics
+// tests. It reads a JSON object mapping case names to event lists, walks
+// each case from its initial state applying the named events in order, and
+// prints one JSON report per case.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/dshills/faultline/twinrt"
+//IMPORTS
+)
+
+var cases = map[string]func() twinrt.Model{
+//ENTRIES
+}
+
+type stepOut struct {
+	Enabled     []string          `json:"enabled"`
+	Mutated     []string          `json:"mutated,omitempty"`
+	ApplyErrors []string          `json:"apply_errors,omitempty"`
+	Applied     string            `json:"applied,omitempty"`
+	Missing     string            `json:"missing,omitempty"`
+	State       map[string]string `json:"state,omitempty"`
+	Err         string            `json:"err,omitempty"`
+	ErrContext  string            `json:"err_context,omitempty"`
+	Fail        string            `json:"fail,omitempty"`
+	Return      string            `json:"return,omitempty"`
+	Choice      []string          `json:"choice,omitempty"`
+	Violations  []string          `json:"violations,omitempty"`
+}
+
+type caseOut struct {
+	Init           map[string]string `json:"init"`
+	InitViolations []string          `json:"init_violations,omitempty"`
+	Steps          []stepOut         `json:"steps"`
+	Terminal       string            `json:"terminal"`
+	Observe        []string          `json:"observe"`
+}
+
+// render is Event.String plus restart choices, which Event.String omits.
+func render(e twinrt.Event) string {
+	s := e.String()
+	if e.Type == twinrt.EventRestart && len(e.Choices) > 0 {
+		var parts []string
+		for _, c := range e.Choices {
+			parts = append(parts, c.String())
+		}
+		s += " choose[" + strings.Join(parts, ", ") + "]"
+	}
+	return s
+}
+
+func strs(o twinrt.Observation) map[string]string {
+	out := map[string]string{}
+	for k, v := range o {
+		out[k] = v.String()
+	}
+	return out
+}
+
+func names(vs []twinrt.Violation) []string {
+	var out []string
+	for _, v := range vs {
+		out = append(out, v.Name)
+	}
+	return out
+}
+
+func run(m twinrt.Model, events []string) caseOut {
+	insp := m.(twinrt.Inspector)
+	s := m.Init()
+	out := caseOut{Init: strs(insp.Inspect(s)), InitViolations: names(m.Invariants(s))}
+	for k := 0; ; k++ {
+		var st stepOut
+		enabled := m.Enabled(s, twinrt.Mask{})
+		st.Enabled = []string{}
+		for _, e := range enabled {
+			st.Enabled = append(st.Enabled, render(e))
+			before := m.Encode(s)
+			outs, err := m.Apply(s, e)
+			switch {
+			case err != nil:
+				st.ApplyErrors = append(st.ApplyErrors, render(e)+": "+err.Error())
+			case len(outs) != 1:
+				st.ApplyErrors = append(st.ApplyErrors, render(e)+": not exactly one outcome")
+			}
+			if !bytes.Equal(before, m.Encode(s)) {
+				st.Mutated = append(st.Mutated, render(e))
+			}
+		}
+		if k == len(events) {
+			out.Steps = append(out.Steps, st)
+			break
+		}
+		var ev *twinrt.Event
+		for i := range enabled {
+			if render(enabled[i]) == events[k] {
+				ev = &enabled[i]
+				break
+			}
+		}
+		if ev == nil {
+			st.Missing = events[k]
+			out.Steps = append(out.Steps, st)
+			return out
+		}
+		outs, err := m.Apply(s, *ev)
+		if err != nil || len(outs) != 1 {
+			st.Missing = events[k] + " (apply failed)"
+			out.Steps = append(out.Steps, st)
+			return out
+		}
+		o := outs[0]
+		st.Applied = events[k]
+		st.State = strs(insp.Inspect(o.State))
+		if o.Err != nil {
+			st.Err, st.ErrContext = o.Err.Kind, o.Err.Context
+		}
+		if o.Fail != nil {
+			st.Fail = o.Fail.Name + ": " + o.Fail.Detail
+		}
+		if o.Return != nil {
+			st.Return = o.Return.String()
+		}
+		for _, c := range o.Choice {
+			st.Choice = append(st.Choice, c.String())
+		}
+		st.Violations = names(m.Invariants(o.State))
+		out.Steps = append(out.Steps, st)
+		s = o.State
+	}
+	term, merr := m.Terminal(s)
+	switch {
+	case merr != nil:
+		out.Terminal = "error:" + merr.Kind
+	case term:
+		out.Terminal = "true"
+	default:
+		out.Terminal = "false"
+	}
+	for k, v := range m.Observe(s) {
+		out.Observe = append(out.Observe, k+"="+v.String())
+	}
+	sort.Strings(out.Observe)
+	return out
+}
+
+func main() {
+	data, err := os.ReadFile(os.Args[1])
+	if err != nil {
+		panic(err)
+	}
+	var in map[string][]string
+	if err := json.Unmarshal(data, &in); err != nil {
+		panic(err)
+	}
+	res := map[string]caseOut{}
+	for name, events := range in {
+		res[name] = run(cases[name](), events)
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(res); err != nil {
+		panic(err)
+	}
+}

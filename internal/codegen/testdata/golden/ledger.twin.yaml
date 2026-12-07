@@ -1,0 +1,64 @@
+# Golden IR: torn writes, on_restart recovery, loops, fail, and terminal.
+version: 1
+name: ledger
+types:
+  Acct: int[0..2]
+  Entry: "record{acct: Acct, amt: int[0..3]}"
+constants:
+  Limit: 3
+globals:
+  - {name: balances, type: "map<Acct, int[0..9]>", durability: durable}
+  - {name: journal, type: "seq<Entry, 4>", durability: durable}
+  - {name: locks, type: "set<Acct>", durability: volatile}
+actors:
+  - name: writer
+    count: 1
+    state:
+      - {name: pending, type: "seq<Entry, 4>", durability: volatile}
+      - {name: applied, type: "int[0..9]", durability: durable, init: 0}
+    on_restart: |
+      for e in journal {
+        if !has(locks, e.acct) {
+          add(locks, e.acct)
+        }
+      }
+actions:
+  - name: Post
+    actor: writer
+    params: [{name: a, type: Acct}]
+    atomic: false
+    guard: len(journal) < 4 && !has(locks, a)
+    effect: |
+      let e = Entry{acct: a, amt: 1}
+      journal = append(journal, e)
+      balances[a] = balances[a] + e.amt
+      if balances[a] > Limit {
+        fail("over limit")
+      }
+      applied = applied + 1
+    refs: ["SPEC.md:1"]
+  - name: Settle
+    actor: writer
+    guard: len(journal) > 0
+    atomic: false
+    effect: |
+      choose k in Acct {
+        for e in journal {
+          if e.acct == k {
+            balances[k] = balances[k] - e.amt
+          }
+        }
+      }
+      journal = tail(journal)
+    refs: ["SPEC.md:2"]
+invariants:
+  - name: NonNegative
+    expr: all(a in Acct, balances[a] >= 0)
+    refs: ["SPEC.md:3"]
+terminal: len(journal) == 4
+faults:
+  crash_restart: {actors: [writer], max_per_run: 2}
+  partial_write: {enabled: true}
+  global_crash: {enabled: true, max_per_run: 1}
+  messages: {drop: false, duplicate: false, reorder: false, max_per_run: 0}
+observe: [balances, journal]

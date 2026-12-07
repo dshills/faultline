@@ -1,0 +1,57 @@
+# Names chosen to collide with naive generated identifiers: "t"+name would
+# give Go keywords/predeclared names (type, true, twinrt), and function
+# names could collide with each other, spec, New, or the import.
+version: 1
+name: adversarial
+types:
+  ype: int[0..3]
+  rue: enum{yes, no}
+  winrt: int[0..2]
+  pec: int[0..1]
+  _x: int[0..1]
+  Ype: int[0..3]
+  T0: int[0..1]
+globals:
+  - {name: g, type: ype, durability: durable}
+  - {name: h, type: rue, durability: durable}
+  - {name: w, type: winrt, durability: durable}
+  - {name: k, type: Ype, durability: durable}
+  - {name: z, type: T0, durability: durable}
+  - {name: u, type: _x, durability: durable}
+  - {name: p, type: pec, durability: durable}
+actors:
+  - {name: n, count: 1}
+actions:
+  - name: terminal
+    actor: n
+    guard: g < 3
+    effect: g = g + 1
+  - name: Terminal
+    actor: n
+    guard: w < 2
+    effect: w = w + 1
+  - name: pec
+    actor: n
+    guard: p == 0
+    effect: p = 1
+  - name: ew
+    actor: n
+    guard: h == yes
+    effect: h = no
+  - name: terminal2
+    actor: n
+    guard: z == 0
+    effect: z = 1
+  - name: ffectX
+    actor: n
+    guard: k == 0
+    effect: k = 1
+invariants:
+  - {name: erminal, expr: "g >= 0"}
+  - {name: Erminal, expr: "w >= 0"}
+terminal: g == 3 && w == 2
+faults:
+  crash_restart: {actors: [], max_per_run: 0}
+  partial_write: {enabled: false}
+  global_crash: {enabled: false, max_per_run: 0}
+  messages: {drop: false, duplicate: false, reorder: false, max_per_run: 0}
