@@ -113,6 +113,7 @@ func (s *shrinker) run(t twinrt.Trace, cur []twinrt.Event, res Result) (Result, 
 		before := key(cur)
 		if !opts.Exhaustive {
 			cur = s.ddmin(cur)
+			cur = s.removeWindows(cur)
 		}
 		cur = s.simplifyFaults(cur)
 		cur = s.simplifyValues(cur)
@@ -250,6 +251,31 @@ func (s *shrinker) ddmin(es []twinrt.Event) []twinrt.Event {
 	if len(es) == 1 {
 		if out, ok := s.accept(nil); ok {
 			return out
+		}
+	}
+	return es
+}
+
+// maxWindow bounds the contiguous block length removeWindows tries.
+const maxWindow = 8
+
+// removeWindows tries deleting every contiguous block of 2..maxWindow
+// events, shortest blocks first, restarting after each success (§9 step 1,
+// continued). ddmin ends 1-minimal, but events that only make sense
+// together — a request, its handling and its reply; a write pair that
+// cancels out — survive it whenever its chunk boundaries split the block.
+func (s *shrinker) removeWindows(es []twinrt.Event) []twinrt.Event {
+	for k := 2; k <= maxWindow && k < len(es); k++ {
+		for i := 0; i+k <= len(es); i++ {
+			if s.exhausted() {
+				return es
+			}
+			cand := make([]twinrt.Event, 0, len(es)-k)
+			cand = append(append(cand, es[:i]...), es[i+k:]...)
+			if out, ok := s.accept(cand); ok && len(out) < len(es) {
+				es = out
+				k, i = 1, len(es) // restart from the shortest blocks
+			}
 		}
 	}
 	return es
