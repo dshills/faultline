@@ -52,7 +52,40 @@ your real implementation against, step by step.
 
 ### 1. Install
 
-You need **Go 1.23+**. Faultline uses it to build each model locally.
+You need **Go 1.23+** whichever way you install. Faultline uses it to build
+each model locally.
+
+**Option A: download a release binary** (macOS and Linux, amd64 and arm64):
+
+```sh
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m); case "$ARCH" in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; esac
+BIN="faultline-$OS-$ARCH"
+
+curl -fsSLO "https://github.com/dshills/faultline/releases/latest/download/$BIN"
+curl -fsSLO "https://github.com/dshills/faultline/releases/latest/download/SHA256SUMS"
+grep " $BIN\$" SHA256SUMS | shasum -a 256 -c -    # should print: faultline-…: OK
+
+chmod +x "$BIN"
+sudo mv "$BIN" /usr/local/bin/faultline           # or any directory on your PATH
+faultline version
+```
+
+You can also download a binary for your platform directly from the
+[latest release](https://github.com/dshills/faultline/releases/latest):
+
+| Platform | Binary |
+|----------|--------|
+| macOS (Apple silicon) | [`faultline-darwin-arm64`](https://github.com/dshills/faultline/releases/latest/download/faultline-darwin-arm64) |
+| macOS (Intel) | [`faultline-darwin-amd64`](https://github.com/dshills/faultline/releases/latest/download/faultline-darwin-amd64) |
+| Linux (x86-64) | [`faultline-linux-amd64`](https://github.com/dshills/faultline/releases/latest/download/faultline-linux-amd64) |
+| Linux (ARM64) | [`faultline-linux-arm64`](https://github.com/dshills/faultline/releases/latest/download/faultline-linux-arm64) |
+
+On macOS, a binary downloaded through a browser is quarantined by Gatekeeper.
+Clear the flag with `xattr -d com.apple.quarantine faultline`. The `curl`
+commands above don't set it.
+
+**Option B: install with Go:**
 
 ```sh
 go install github.com/dshills/faultline/cmd/faultline@latest

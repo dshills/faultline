@@ -20,6 +20,11 @@ go install github.com/dshills/faultline/cmd/faultline@latest
 faultline version
 ```
 
+Prefer a prebuilt binary? Download one for macOS or Linux from the
+[latest release](https://github.com/dshills/faultline/releases/latest). The
+[README](../README.md#1-install) has copy-and-paste commands that also verify
+the checksum.
+
 To build from a checkout instead:
 
 ```sh
