@@ -1,0 +1,15 @@
+name: nightly
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go test ./internal/expr -run '^$' -fuzz FuzzExpr -fuzztime 5m
+      - run: go test ./internal/shellwords -run '^$' -fuzz FuzzSplit -fuzztime 1m
