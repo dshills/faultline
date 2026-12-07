@@ -98,10 +98,6 @@ func (a *App) extractCmd() *cobra.Command {
 	return cmd
 }
 
-func (a *App) validateCmd() *cobra.Command {
-	return &cobra.Command{Use: "validate", Short: "Run static checks on twin.yaml", Args: cobra.NoArgs, RunE: a.notImplemented("validate")}
-}
-
 func (a *App) compileCmd() *cobra.Command {
 	return &cobra.Command{Use: "compile", Short: "Validate, generate Go, and build the harness", Args: cobra.NoArgs, RunE: a.notImplemented("compile")}
 }

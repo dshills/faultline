@@ -168,7 +168,7 @@ func TestSeedFlagPrecedence(t *testing.T) {
 }
 
 func TestNotImplementedIsInternal(t *testing.T) {
-	_, e, code, _ := runCLI(t, nil, "--dir", t.TempDir(), "validate")
+	_, e, code, _ := runCLI(t, nil, "--dir", t.TempDir(), "compile")
 	if code != exitcode.Internal || !strings.Contains(e, "not implemented") {
 		t.Fatalf("%d %q", code, e)
 	}

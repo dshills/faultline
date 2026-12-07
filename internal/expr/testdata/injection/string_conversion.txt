@@ -1,0 +1,1 @@
+string(rune(65)) == "A"

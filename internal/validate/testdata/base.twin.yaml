@@ -1,0 +1,76 @@
+# Base twin for validator tests: validates with no diagnostics at all.
+version: 1
+name: base
+sources:
+  spec: { path: specs/SPEC.md, sha256: "SPECHASH" }
+types:
+  Status: enum{idle, busy}
+  Slot: int[0..1]
+constants:
+  Max: 2
+globals:
+  - name: store
+    type: map<Slot, Status>
+    durability: durable
+    refs: ["SPEC.md:1"]
+  - name: log
+    type: set<Slot>
+    durability: durable
+actors:
+  - name: node
+    count: Max
+    state:
+      - name: cur
+        type: Slot
+        durability: volatile
+  - name: client
+    count: 1
+    state:
+      - name: sent
+        type: bool
+        durability: volatile
+channels:
+  - name: req
+    from: client
+    to: node
+    message: Slot
+    capacity: 2
+    ordering: fifo
+actions:
+  - name: Work
+    actor: node
+    params: [{ name: s, type: Slot }]
+    guard: store[s] == idle
+    effect: |
+      store[s] = busy
+      add(log, s)
+    atomic: false
+    refs: ["SPEC.md:2"]
+  - name: Reset
+    actor: node
+    guard: has(log, cur)
+    effect: |
+      store[cur] = idle
+      remove(log, cur)
+    refs: ["SPEC.md:3"]
+  - name: Ask
+    actor: client
+    guard: "!sent"
+    effect: |
+      choose n in instances(node) {
+        send(req, n, 1)
+      }
+      sent = true
+    refs: ["SPEC.md:4"]
+  - name: Serve
+    actor: node
+    receive: { channel: req, as: m }
+    effect: cur = m
+    refs: ["SPEC.md:5"]
+invariants:
+  - name: Consistent
+    expr: all(x in Slot, store[x] == busy || !has(log, x))
+    refs: ["SPEC.md:6"]
+observe:
+  - store
+  - node.cur
