@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dshills/faultline/schemas/trace.schema.json",
+  "title": "Faultline trace file (SPEC.md §15.3)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "trace_version",
+    "twin",
+    "kind",
+    "events"
+  ],
+  "properties": {
+    "trace_version": {
+      "const": 1
+    },
+    "twin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "ir_sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ir_sha256": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "kind": {
+      "enum": [
+        "counterexample",
+        "divergence"
+      ]
+    },
+    "violation": {
+      "type": "string",
+      "minLength": 1
+    },
+    "path": {
+      "type": "string"
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/event"
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "kind": {
+        "const": "counterexample"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "violation"
+    ]
+  },
+  "$defs": {
+    "instance": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*#[0-9]+$"
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "channel",
+        "sender",
+        "dest",
+        "position"
+      ],
+      "properties": {
+        "channel": {
+          "type": "string"
+        },
+        "sender": {
+          "$ref": "#/$defs/instance"
+        },
+        "dest": {
+          "$ref": "#/$defs/instance"
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "action",
+            "crash",
+            "restart",
+            "partial",
+            "global_crash",
+            "drop",
+            "duplicate",
+            "reorder",
+            "guard_error"
+          ]
+        },
+        "instance": {
+          "$ref": "#/$defs/instance"
+        },
+        "action": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        },
+        "message": {
+          "$ref": "#/$defs/message"
+        },
+        "choices": {
+          "type": "array"
+        },
+        "cut": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "action",
+                  "guard_error",
+                  "partial"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "instance",
+              "action"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "crash",
+                  "restart"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "instance"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "drop",
+                  "duplicate",
+                  "reorder"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "message"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "partial"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "cut"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "global_crash",
+                  "drop",
+                  "duplicate",
+                  "reorder"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "instance"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

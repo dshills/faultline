@@ -523,3 +523,42 @@ func Conforms(v Value, t *TypeRef) bool {
 	}
 	return false
 }
+
+// RelabelRefs returns v with every instance reference of the actor's
+// instances renamed by f(actor, index); none references are kept. Sets and
+// maps are re-sorted so the result stays canonical. Used by the shrinker's
+// instance renaming (§9 step 4).
+func RelabelRefs(v Value, f func(actor string, idx int) int) Value {
+	if v.t == nil {
+		return v
+	}
+	switch v.t.Kind {
+	case KindRef:
+		if v.i < 0 {
+			return v
+		}
+		return Value{t: v.t, i: int64(f(v.t.Actor, int(v.i)))}
+	case KindRecord, KindSeq, KindOpt:
+		if len(v.s) == 0 {
+			return v
+		}
+		s := make([]Value, len(v.s))
+		for i, e := range v.s {
+			s[i] = RelabelRefs(e, f)
+		}
+		return Value{t: v.t, i: v.i, s: s}
+	case KindSet:
+		s := make([]Value, len(v.s))
+		for i, e := range v.s {
+			s[i] = RelabelRefs(e, f)
+		}
+		return SetOf(v.t, s...)
+	case KindMap:
+		out := Value{t: v.t}
+		for i := 0; i+1 < len(v.s); i += 2 {
+			out = out.MapSet(RelabelRefs(v.s[i], f), RelabelRefs(v.s[i+1], f))
+		}
+		return out
+	}
+	return v
+}
