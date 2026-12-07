@@ -1,0 +1,63 @@
+{
+  "note": "In-process driver measurements from internal/acceptance/perf_test.go (TestPerfRegression); CI fails on \u003e 3x regression. CLI medians of scripts/perf.sh are in docs/perf.md.",
+  "machine": "Apple M4 Pro, 14 CPUs",
+  "os": "macOS 27.2.1 arm64",
+  "go": "go version go1.27.4 darwin/arm64",
+  "measured": "2026-12-07",
+  "models": {
+    "cache_after_crash/buggy": {
+      "p1_ms": 8417.382,
+      "p3_ms": 0.5303994708994709,
+      "p4_states_per_sec": 362217.06278937694
+    },
+    "cache_after_crash/fixed": {
+      "p1_ms": 8641.244,
+      "p4_states_per_sec": 326671.6204029775
+    },
+    "double_apply/buggy": {
+      "p1_ms": 392.742,
+      "p3_ms": 0.06704323056300268,
+      "p4_states_per_sec": 346984.86747052707
+    },
+    "double_apply/fixed": {
+      "p1_ms": 404.32,
+      "p4_states_per_sec": 346388.2779910872
+    },
+    "lost_update/buggy": {
+      "p1_ms": 749.637,
+      "p3_ms": 0.13356809078771695,
+      "p4_states_per_sec": 288319.2770519619
+    },
+    "lost_update/fixed": {
+      "p1_ms": 855.291,
+      "p4_states_per_sec": 259939.8717822936
+    },
+    "order_lifecycle/buggy": {
+      "p1_ms": 4266.362,
+      "p3_ms": 0.7468507462686568,
+      "p4_states_per_sec": 261621.63602751156
+    },
+    "order_lifecycle/fixed": {
+      "p1_ms": 4336.444,
+      "p4_states_per_sec": 236242.20097301627
+    },
+    "stale_leader/buggy": {
+      "p1_ms": 2874.574,
+      "p3_ms": 1.2877948717948717,
+      "p4_states_per_sec": 304331.2619858041
+    },
+    "stale_leader/fixed": {
+      "p1_ms": 2955.752,
+      "p4_states_per_sec": 285183.46568123956
+    },
+    "torn_transfer/buggy": {
+      "p1_ms": 407.076,
+      "p3_ms": 0.006440043791859866,
+      "p4_states_per_sec": 407254.22405323153
+    },
+    "torn_transfer/fixed": {
+      "p1_ms": 512.363,
+      "p4_states_per_sec": 435450.96236656175
+    }
+  }
+}
