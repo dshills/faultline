@@ -1,0 +1,153 @@
+# stale_leader (fixed): both the write path (fencing at the coordination
+# service) and the read path (lease/epoch check before answering)
+# compare role_epoch with the current epoch; a stale leader steps down
+# (role_epoch = 0) and the read is redirected.
+#
+# Why no violation is reachable (node crash budget 1; message faults
+# off per SPEC.md:39-41): Claim: every node n with role_epoch@n != 0 and
+# role_epoch@n == epoch has view@n == committed. Elect makes the elected
+# node the only such node (epoch is fresh, view = committed); Write
+# changes committed only when issued by that node and sets its view to
+# match; writes from stale leaders are rejected; a crash resets
+# role_epoch to 0. HandleRead answers some(view) only from such a node,
+# so the answer equals committed at serve time, and committed never
+# decreases, so it is >= floor (committed when the request was sent).
+# Redirects leave done false, which the invariant accepts. Deadlock: until
+# done is set, either the client can Read, or its request/reply is in
+# flight and HandleRead/HandleReply (or restart of a down node) is
+# enabled; with no enabled event done is set, the terminal condition.
+version: 1
+name: stale_leader
+description: "FIX: Write commits only if role_epoch equals the current epoch and HandleRead answers only if role_epoch equals the current epoch (the epoch/lease check); otherwise the stale leader steps down and the read is redirected, so deposed leaders cannot serve stale reads."
+sources:
+  spec: { path: SPEC.md, sha256: "e6c685f707e277ad9258a1e4edb0da3448d0ee194018d15a515a3bd15fdcb765" }
+types:
+  Epoch: int[0..MaxEpoch]
+  Idx: int[0..1]
+  ReadReq: enum{get}
+constants:
+  MaxEpoch: 2
+globals:
+  - name: epoch                   # coordination service: current epoch
+    type: Epoch
+    durability: durable
+    refs: ["SPEC.md:5-6"]
+  - name: committed               # coordination service: latest committed write
+    type: Idx
+    durability: durable
+    refs: ["SPEC.md:6-8"]
+actors:
+  - name: node
+    count: 2
+    state:
+      - name: role_epoch          # epoch in which this node became leader; 0 = follower
+        type: Epoch
+        durability: volatile
+      - name: view                # leader's local view of the committed index
+        type: Idx
+        durability: volatile
+    refs: ["SPEC.md:12-16", "SPEC.md:39"]
+  - name: client
+    count: 1
+    state:
+      - name: pending
+        type: bool
+        durability: volatile
+      - name: floor
+        type: Idx
+        durability: volatile
+      - name: done                # a read has returned a value
+        type: bool
+        durability: volatile
+      - name: got                 # the value returned (meaningful when done)
+        type: Idx
+        durability: volatile
+    refs: ["SPEC.md:26-29"]
+channels:
+  - name: reads
+    from: client
+    to: node
+    message: ReadReq
+    capacity: 1
+    ordering: fifo
+    refs: ["SPEC.md:26-27"]
+  - name: replies
+    from: node
+    to: client
+    message: opt<Idx>             # none = redirect
+    capacity: 1
+    ordering: fifo
+    refs: ["SPEC.md:27-29"]
+actions:
+  - name: Elect
+    actor: node
+    guard: role_epoch == 0 && epoch < MaxEpoch
+    effect: |
+      epoch = epoch + 1
+      role_epoch = epoch
+      view = committed
+    refs: ["SPEC.md:12-14"]
+  - name: Write
+    actor: node
+    guard: role_epoch != 0 && committed < 1
+    effect: |
+      if role_epoch == epoch {
+        committed = committed + 1
+        view = committed
+      } else {
+        role_epoch = 0
+      }
+    refs: ["SPEC.md:20-22"]
+  - name: HandleRead
+    actor: node
+    receive: { channel: reads, as: m }
+    effect: |
+      if role_epoch != 0 && role_epoch == epoch {
+        send(replies, sender, view)
+      } else {
+        role_epoch = 0
+        send(replies, sender, none)
+      }
+    refs: ["SPEC.md:27-30"]
+  - name: Read
+    actor: client
+    guard: "!pending && !done"
+    effect: |
+      pending = true
+      floor = committed
+      choose n in instances(node) {
+        send(reads, n, get)
+      }
+    refs: ["SPEC.md:26-27", "SPEC.md:29"]
+  - name: HandleReply
+    actor: client
+    receive: { channel: replies, as: r }
+    effect: |
+      pending = false
+      if !isnone(r) {
+        done = true
+        got = some(r)
+      }
+    refs: ["SPEC.md:27-29"]
+invariants:
+  - name: LinearizableRead
+    expr: all(c in instances(client), !done@c || got@c >= floor@c)
+    refs: ["SPEC.md:34-35"]
+terminal: all(c in instances(client), done@c)
+faults:
+  crash_restart:
+    actors: [node]
+    max_per_run: 1
+    refs: ["SPEC.md:39", "SPEC.md:41-42"]
+  partial_write:
+    enabled: true
+  global_crash:
+    enabled: false
+    max_per_run: 0
+    refs: ["SPEC.md:41-42"]
+  messages:
+    drop: false
+    duplicate: false
+    reorder: false
+    max_per_run: 0
+    refs: ["SPEC.md:39-41"]

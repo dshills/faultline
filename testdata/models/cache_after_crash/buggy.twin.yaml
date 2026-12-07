@@ -1,0 +1,91 @@
+# cache_after_crash (buggy): after a restart the server trusts its
+# durable "warm" flag and serves from the volatile cache, which the
+# crash reset to 0, without reloading it from the durable store.
+#
+# Hand-derived shortest counterexample (5 events):
+#   1. action Read server#0          warm = false: cache = store = 0,
+#                                    warm = true (durable); returns 0
+#   2. action Write server#0 v=1     store = 1, cache = 1
+#   3. crash(server#0)               cache reset to its initial 0;
+#                                    warm (durable) stays true;
+#                                    crash budget 2 -> 1
+#   4. restart(server#0)             no on_restart: cache stays 0
+#   5. action Read server#0          warm, so it answers cache = 0 while
+#                                    store = 1: stale_read = true
+#   -> NoStaleRead violated after event 5.
+#
+# Why nothing shorter exists: stale_read is set only by a Read with
+# cache != store. Write keeps cache == store and a cold Read reloads, so
+# the server must be warm (a prior Read) with a volatile reset in
+# between (crash or global_crash; both leave the server down, needing a
+# restart), and store must differ from the reset value 0 (a Write of 1,
+# which must also precede the crash or else the write-through refreshes
+# the cache): Read/Write in either order + crash + restart + Read = 5.
+# (Write, Read, crash, restart, Read is the other 5-event order;
+# global_crash may replace crash.) Write and Read are atomic, so no
+# partial write is possible.
+version: 1
+name: cache_after_crash
+description: "BUG: the server has no on_restart: after a crash it trusts its durable warm flag and answers reads from the volatile cache, which the crash reset to 0, without reloading it from the durable store, so a read after restart can return a stale value."
+sources:
+  spec: { path: SPEC.md, sha256: "beee830a7ba23be972795ca7478ce6154238769b403ff1ac1698f903069719cb" }
+types:
+  Val: int[0..1]
+globals:
+  - name: store
+    type: Val
+    durability: durable
+    refs: ["SPEC.md:5-6"]
+  - name: stale_read              # ghost: some read returned a value other than store
+    type: bool
+    durability: durable
+    refs: ["SPEC.md:25-26"]
+actors:
+  - name: server
+    count: 1
+    state:
+      - name: cache
+        type: Val
+        durability: volatile
+      - name: warm
+        type: bool
+        durability: durable
+    refs: ["SPEC.md:5-9"]
+actions:
+  - name: Write
+    actor: server
+    params:
+      - { name: v, type: Val }
+    guard: v != store
+    effect: |
+      store = v
+      cache = v
+    refs: ["SPEC.md:13-14"]
+  - name: Read
+    actor: server
+    effect: |
+      if !warm {
+        cache = store
+        warm = true
+      }
+      if cache != store {
+        stale_read = true
+      }
+      return cache
+    returns: Val
+    refs: ["SPEC.md:16-18", "SPEC.md:25-26"]
+invariants:
+  - name: NoStaleRead
+    expr: "!stale_read"
+    refs: ["SPEC.md:25-26"]
+faults:
+  crash_restart:
+    actors: [server]
+    max_per_run: 2
+    refs: ["SPEC.md:30-31"]
+  partial_write:
+    enabled: true
+  global_crash:
+    enabled: true
+    max_per_run: 1
+    refs: ["SPEC.md:31-32"]

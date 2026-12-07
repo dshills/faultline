@@ -1,0 +1,93 @@
+# double_apply (fixed): the deposit handler is idempotent. The server
+# keeps a durable set of applied request ids and credits a deposit only
+# if its id is not in the set, adding the id in the same atomic step.
+#
+# Why no violation is reachable (duplicate budget 2, server crash
+# budget 1): every deposit message carries id 0, and the client sends
+# one (requested becomes 1 in the same step). The first HandleDeposit
+# credits 1 and adds 0 to `applied`; every later copy (duplicates) finds
+# 0 in `applied` and changes nothing, so balance <= 1 = requested. Both
+# balance and applied are durable, so a server crash cannot forget the
+# applied id; HandleDeposit is atomic, so no partial write can separate
+# the credit from recording the id. Deadlock: an in-flight message
+# always enables HandleDeposit (or restart, if the server is down), and
+# drop is disabled, so with no enabled event the single message has
+# been processed and balance == requested == 1, the terminal condition.
+version: 1
+name: double_apply
+description: "FIX: HandleDeposit is idempotent: it credits a deposit only if its request id is not in the durable applied set and records the id in the same atomic step, so duplicated deposit messages are credited once."
+sources:
+  spec: { path: SPEC.md, sha256: "e54086a86180d6d9f0e8fbda2c11905549c26080569a9313d422bb5ffe90ae81" }
+types:
+  ReqID: int[0..0]
+  Deposit: "record{id: ReqID, amount: int[1..1]}"
+  Amount: int[0..2]
+globals:
+  - name: requested               # the client's durable request log (count)
+    type: int[0..1]
+    durability: durable
+    refs: ["SPEC.md:10-11"]
+actors:
+  - name: client
+    count: 1
+    refs: ["SPEC.md:10-12"]
+  - name: server
+    count: 1
+    state:
+      - name: balance
+        type: Amount
+        durability: durable
+      - name: applied
+        type: set<ReqID>
+        durability: durable
+    refs: ["SPEC.md:5-6", "SPEC.md:17-18"]
+channels:
+  - name: deposits
+    from: client
+    to: server
+    message: Deposit
+    capacity: 2
+    ordering: unordered
+    refs: ["SPEC.md:10-12", "SPEC.md:30-32"]
+actions:
+  - name: SendDeposit
+    actor: client
+    guard: requested == 0
+    effect: |
+      requested = 1
+      for s in instances(server) {
+        send(deposits, s, Deposit{id: 0, amount: 1})
+      }
+    refs: ["SPEC.md:10-12"]
+  - name: HandleDeposit
+    actor: server
+    receive: { channel: deposits, as: m }
+    effect: |
+      if !has(applied, m.id) {
+        balance = balance + m.amount
+        add(applied, m.id)
+      }
+    refs: ["SPEC.md:14-18"]
+invariants:
+  - name: AtMostOnce
+    expr: all(s in instances(server), balance@s <= requested)
+    refs: ["SPEC.md:22-23"]
+terminal: requested == 1 && all(s in instances(server), balance@s == requested)
+faults:
+  crash_restart:
+    actors: [server]
+    max_per_run: 1
+    refs: ["SPEC.md:32-34"]
+  partial_write:
+    enabled: true
+  global_crash:
+    enabled: false
+    max_per_run: 0
+    refs: ["SPEC.md:33-34"]
+  messages:
+    drop: false
+    duplicate: true
+    reorder: false
+    channels: [deposits]
+    max_per_run: 2
+    refs: ["SPEC.md:30-32"]

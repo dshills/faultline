@@ -1,0 +1,132 @@
+# order_lifecycle (buggy): Ship re-checks only that the order is not
+# cancelled, trusting the earlier Pick for "paid". A cancel followed by
+# a retry returns the order to pending between Pick and Ship.
+#
+# Hand-derived shortest counterexample (6 events, no faults):
+#   1. action Confirm gateway#0          confirmations -> orders#0 = [confirm]
+#   2. action HandleConfirm orders#0 (msg gateway#0 -> orders#0, position 0)
+#                                        status = paid, captured = true
+#   3. action Pick warehouse#0           picked = true
+#   4. action Cancel orders#0            status = cancelled, captured = false
+#   5. action Retry orders#0             status = pending
+#   6. action Ship warehouse#0           status is pending, not cancelled:
+#                                        status = shipped, picked = false
+#   -> NoShipWithoutPayment violated after event 6 (shipped, not captured).
+#
+# Why nothing shorter exists: the invariant fails only when status
+# becomes shipped (Ship, last) while captured is false. Ship needs a
+# Pick, Pick needs status paid, and paid needs HandleConfirm consuming a
+# message that only Confirm sends (2 events). While status is paid,
+# captured is true; captured becomes false only via Cancel, which sets
+# status cancelled, and Ship leaves a cancelled order alone, so a Retry
+# back to pending is also needed. Confirm, HandleConfirm, Pick, Cancel,
+# Retry, Ship = 6. Message faults (drop/duplicate) only remove or copy
+# confirmations, and a warehouse crash only clears picked; none helps.
+version: 1
+name: order_lifecycle
+description: "BUG: Ship checks only that the order is not cancelled and trusts the paid check made at Pick time; a cancel (refund) followed by a retry returns the order to pending between Pick and Ship, so an unpaid pending order is shipped."
+sources:
+  spec: { path: SPEC.md, sha256: "055de0e94ad09becfe4c1af7ab7b9fab41935e279c611e1c66343029f42dbf8c" }
+types:
+  Status: enum{pending, paid, shipped, cancelled}
+  Confirmation: enum{confirm}
+globals:
+  - name: status
+    type: Status
+    durability: durable
+    refs: ["SPEC.md:5-6"]
+  - name: captured
+    type: bool
+    durability: durable
+    refs: ["SPEC.md:6-7"]
+actors:
+  - name: gateway
+    count: 1
+    refs: ["SPEC.md:11-12"]
+  - name: orders
+    count: 1
+    refs: ["SPEC.md:5", "SPEC.md:12-14", "SPEC.md:18-21"]
+  - name: warehouse
+    count: 1
+    state:
+      - name: picked
+        type: bool
+        durability: volatile
+    refs: ["SPEC.md:25-27", "SPEC.md:37"]
+channels:
+  - name: confirmations
+    from: gateway
+    to: orders
+    message: Confirmation
+    capacity: 2
+    ordering: fifo
+    refs: ["SPEC.md:11-12", "SPEC.md:36"]
+actions:
+  - name: Confirm
+    actor: gateway
+    guard: status == pending
+    effect: |
+      for o in instances(orders) {
+        send(confirmations, o, confirm)
+      }
+    refs: ["SPEC.md:11-12"]
+  - name: HandleConfirm
+    actor: orders
+    receive: { channel: confirmations, as: m }
+    effect: |
+      if status == pending {
+        status = paid
+        captured = true
+      }
+    refs: ["SPEC.md:12-14"]
+  - name: Cancel
+    actor: orders
+    guard: status == pending || status == paid
+    effect: |
+      status = cancelled
+      captured = false
+    refs: ["SPEC.md:18-19"]
+  - name: Retry
+    actor: orders
+    guard: status == cancelled
+    effect: |
+      status = pending
+    refs: ["SPEC.md:19-21"]
+  - name: Pick
+    actor: warehouse
+    guard: "!picked && status == paid"
+    effect: |
+      picked = true
+    refs: ["SPEC.md:25"]
+  - name: Ship
+    actor: warehouse
+    guard: picked
+    effect: |
+      if status != cancelled && status != shipped {
+        status = shipped
+      }
+      picked = false
+    refs: ["SPEC.md:25-27"]
+invariants:
+  - name: NoShipWithoutPayment
+    expr: status != shipped || captured
+    refs: ["SPEC.md:31-32"]
+terminal: status == shipped
+faults:
+  crash_restart:
+    actors: [warehouse]
+    max_per_run: 1
+    refs: ["SPEC.md:37-39"]
+  partial_write:
+    enabled: true
+  global_crash:
+    enabled: false
+    max_per_run: 0
+    refs: ["SPEC.md:38-39"]
+  messages:
+    drop: true
+    duplicate: true
+    reorder: false
+    channels: [confirmations]
+    max_per_run: 2
+    refs: ["SPEC.md:36"]

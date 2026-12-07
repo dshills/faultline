@@ -1,0 +1,86 @@
+# torn_transfer (fixed): Transfer first writes a redo journal entry with
+# the post-transfer balances, then the debit, then the credit, then
+# clears the entry; on_restart replays any journaled entry.
+#
+# Why no violation is reachable (crash budget 2, partial writes on):
+# Transfer is enabled only with no active journal entry; there the
+# balances sum to Total and bal_a >= 1, so the entry {a: bal_a-1,
+# b: bal_b+1} is in range and sums to Total. Its effect performs n = 4 durable writes:
+#   1 journal = {active, a', b'}  2 bal_a = a'  3 bal_b = b'  4 journal.active = false
+# A partial cut at k = 1, 2 or 3 leaves the entry active, so the
+# committed view is the entry, which sums to Total; the torn balances
+# are not the committed view (SPEC.md:18-19, 27-28). The teller is then
+# down, so no Transfer runs until restart, and restart's on_restart
+# writes the entry's balances (idempotent: after k = 2 or 3 some are
+# already equal) and deactivates the entry atomically, restoring the
+# account-balance view with sum Total. Plain crashes touch no durable
+# state, and the teller has no volatile state. A complete Transfer moves
+# from one conserved state to another. Deadlock: with the teller up and
+# no active entry, Transfer is enabled while bal_a >= 1; an active
+# entry implies the teller is down (only a partial leaves it), and
+# restart is then enabled; so the only stuck states have bal_a = 0 and
+# no active entry, which is the terminal condition. The invariant never
+# evaluates an opt, so it cannot raise a model error.
+version: 1
+name: torn_transfer
+description: "FIX: Transfer first durably journals the post-transfer balances, then debits, credits, and clears the journal; on_restart replays a journaled transfer, so a crash between the debit and the credit can no longer lose money."
+sources:
+  spec: { path: SPEC.md, sha256: "a352d9aae3ca9a151b9786c9b628641792d197d56b6f1d2bd0dcd2984658362f" }
+types:
+  Bal: int[0..Total]
+  Journal: "record{active: bool, a: Bal, b: Bal}"
+constants:
+  Total: 2
+globals:
+  - name: bal_a
+    type: Bal
+    durability: durable
+    init: 2
+    refs: ["SPEC.md:5-7"]
+  - name: bal_b
+    type: Bal
+    durability: durable
+    init: 0
+    refs: ["SPEC.md:5-7"]
+  - name: journal                 # redo journal; an entry is present iff active
+    type: Journal
+    durability: durable
+    refs: ["SPEC.md:16-19"]
+actors:
+  - name: teller
+    count: 1
+    on_restart: |
+      if journal.active {
+        bal_a = journal.a
+        bal_b = journal.b
+        journal.active = false
+      }
+    refs: ["SPEC.md:5", "SPEC.md:21-22"]
+actions:
+  - name: Transfer
+    actor: teller
+    guard: bal_a >= 1 && !journal.active
+    effect: |
+      journal = Journal{active: true, a: bal_a - 1, b: bal_b + 1}   # durable write 1
+      bal_a = journal.a                                            # durable write 2 (debit)
+      bal_b = journal.b                                            # durable write 3 (credit)
+      journal.active = false                                       # durable write 4
+    atomic: false
+    refs: ["SPEC.md:11-19"]
+invariants:
+  - name: Conservation
+    expr: "(!journal.active && bal_a + bal_b == Total) || (journal.active && journal.a + journal.b == Total)"
+    refs: ["SPEC.md:26-28"]
+terminal: bal_a == 0 && !journal.active
+faults:
+  crash_restart:
+    actors: [teller]
+    max_per_run: 2
+    refs: ["SPEC.md:32-33"]
+  partial_write:
+    enabled: true
+    refs: ["SPEC.md:32-33"]
+  global_crash:
+    enabled: false
+    max_per_run: 0
+    refs: ["SPEC.md:34-35"]

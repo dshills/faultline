@@ -1,0 +1,79 @@
+# cache_after_crash (fixed): on_restart reloads the cache from the
+# durable store before the server serves anything.
+#
+# Why no violation is reachable (crash budget 2, global crash 1): Claim:
+# whenever the server is up and warm, cache == store. Read on a cold
+# server sets cache = store and warm = true; Write sets store and cache
+# to the same value; a crash or global crash leaves the server down
+# (actions disabled) and every restart runs on_restart, which sets
+# cache = store atomically before any other event. store changes only
+# through Write. So a Read on a warm server returns cache == store and
+# never sets stale_read. Deadlock: Read is always enabled on an up
+# server, and restart on a down one, so no terminal state is needed.
+version: 1
+name: cache_after_crash
+description: "FIX: on_restart reloads the volatile cache from the durable store (cache = store) before the restarted server serves any read, so the durable warm flag can no longer vouch for an erased cache."
+sources:
+  spec: { path: SPEC.md, sha256: "beee830a7ba23be972795ca7478ce6154238769b403ff1ac1698f903069719cb" }
+types:
+  Val: int[0..1]
+globals:
+  - name: store
+    type: Val
+    durability: durable
+    refs: ["SPEC.md:5-6"]
+  - name: stale_read              # ghost: some read returned a value other than store
+    type: bool
+    durability: durable
+    refs: ["SPEC.md:25-26"]
+actors:
+  - name: server
+    count: 1
+    state:
+      - name: cache
+        type: Val
+        durability: volatile
+      - name: warm
+        type: bool
+        durability: durable
+    on_restart: |
+      cache = store
+    refs: ["SPEC.md:5-9", "SPEC.md:20-21"]
+actions:
+  - name: Write
+    actor: server
+    params:
+      - { name: v, type: Val }
+    guard: v != store
+    effect: |
+      store = v
+      cache = v
+    refs: ["SPEC.md:13-14"]
+  - name: Read
+    actor: server
+    effect: |
+      if !warm {
+        cache = store
+        warm = true
+      }
+      if cache != store {
+        stale_read = true
+      }
+      return cache
+    returns: Val
+    refs: ["SPEC.md:16-18", "SPEC.md:25-26"]
+invariants:
+  - name: NoStaleRead
+    expr: "!stale_read"
+    refs: ["SPEC.md:25-26"]
+faults:
+  crash_restart:
+    actors: [server]
+    max_per_run: 2
+    refs: ["SPEC.md:30-31"]
+  partial_write:
+    enabled: true
+  global_crash:
+    enabled: true
+    max_per_run: 1
+    refs: ["SPEC.md:31-32"]

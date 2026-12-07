@@ -1,0 +1,82 @@
+# lost_update (fixed): the write step is a conditional write
+# (compare-and-set on the value read, which acts as the version because
+# the counter only grows); a rejected write sends the server back to
+# the read step.
+#
+# Why no violation is reachable: counter and completed start equal. The
+# only action that writes either is WriteCounter, and it changes them
+# only when counter == local, setting counter = local + 1 = counter + 1
+# and completed = completed + 1 in the same atomic step, so equality is
+# preserved. A rejected write changes neither. Each server reaches
+# `done` at most once, so counter, completed <= Servers and no range
+# error occurs. No faults are enabled (SPEC.md:30-32), so nothing else
+# can interleave. Deadlock: an idle server can always read and a holding
+# server can always write; with no enabled event every server is done,
+# which is the terminal condition.
+version: 1
+name: lost_update
+description: "FIX: WriteCounter is a compare-and-set: it stores local+1 only if counter still equals the value read (the version check), otherwise it discards the read and returns the server to idle to retry, so no completed increment is lost."
+sources:
+  spec: { path: SPEC.md, sha256: "6329e7758d13901a27a09184eaa6263d211c15b19f3c9e264d9c531b5fd1bf94" }
+types:
+  Count: int[0..Servers]
+  Phase: enum{idle, holding, done}
+constants:
+  Servers: 2
+globals:
+  - name: counter
+    type: Count
+    durability: durable
+    refs: ["SPEC.md:5-6"]
+  - name: completed               # ghost: number of completed increments
+    type: Count
+    durability: durable
+    refs: ["SPEC.md:23-24"]
+actors:
+  - name: server
+    count: Servers
+    state:
+      - name: phase
+        type: Phase
+        durability: volatile
+      - name: local
+        type: Count
+        durability: volatile
+    refs: ["SPEC.md:5-6", "SPEC.md:10-13"]
+actions:
+  - name: ReadCounter
+    actor: server
+    guard: phase == idle
+    effect: |
+      local = counter
+      phase = holding
+    refs: ["SPEC.md:10-11"]
+  - name: WriteCounter
+    actor: server
+    guard: phase == holding
+    effect: |
+      if counter == local {
+        counter = local + 1
+        completed = completed + 1
+        phase = done
+      } else {
+        phase = idle
+      }
+    refs: ["SPEC.md:12-19", "SPEC.md:26"]
+invariants:
+  - name: NoLostUpdate
+    expr: counter == completed
+    refs: ["SPEC.md:23-24"]
+terminal: all(s in instances(server), phase@s == done)
+faults:
+  crash_restart:
+    actors: []
+    max_per_run: 0
+    refs: ["SPEC.md:30-32"]
+  partial_write:
+    enabled: false
+    refs: ["SPEC.md:30-32"]
+  global_crash:
+    enabled: false
+    max_per_run: 0
+    refs: ["SPEC.md:30-32"]
